@@ -1,0 +1,55 @@
+namespace hemowind
+
+/// The names that [[scan]] finds in `text`, sorted.
+priv fn names(text: str, extension: str) -> str {
+    let found = scan(text, extension)
+    found.sort()
+    std.text.join(found, " ")
+}
+
+test "finds classes between quotes, spaces and tags" {
+    assert names("<div class=\"flex px-2.5 -mt-4\">", "html") == "-mt-4 class flex px-2.5"
+    assert names("'md:hover:bg-red-500/50!'", "js") == "md:hover:bg-red-500/50!"
+    assert names("{ flex: true }", "js") == "flex true"
+    assert names("[class.foo]=\"x\"", "html") == "foo x"
+}
+
+test "finds values in brackets" {
+    assert names("'bg-[url(a_b)] [&_p]:flex [color:red]'", "js") == "[&_p]:flex [color:red] bg-[url(a_b)]"
+    assert names("'w-(--x,1px) content-[\"a\"]'", "js") == "--x content-[\"a\"] w-(--x,1px)"
+    // These are not closed, or have a space.
+    assert !names("'bg-[a b] w-[1px'", "js").contains("[")
+    assert names("[prefix('gap-4')]", "js").contains("gap-4")
+}
+
+test "does not take parts of other words" {
+    for text in ["Xflex", "flex-", "p-.5", "a..b", "$$flex", "flex;"] { assert !names(text, "js").split(" ").contains("flex") }
+}
+
+test "finds only used variables in stylesheets" {
+    assert scan_css("a { --x: 1; b: var(--y) var( --z); c: flex }") == ["--y"]
+}
+
+test "reads templates" {
+    let cases = [
+        (".flex.px-2.5.md:grid hi", "pug"),
+        ("%p.flex.px-2.5.md:grid hi", "haml"),
+        (".flex.px-2.5.md:grid[x] hi", "slim"),
+        ("[:p.flex.px-2.5.md:grid]", "clj"),
+        ("# grid\n%w[flex px-2.5 md:grid]", "rb"),
+        ("~w(flex px-2.5 md:grid)", "ex"),
+        ("flex px-2.5 {.md:grid}", "md"),
+        ("<p class:flex class:px-2.5 class:md:grid={x}>", "svelte"),
+        ("html! { p.flex.\"px-2.5\".\"md:grid\" {} }", "rs"),
+        ("<template lang=\"pug\">.flex.px-2.5.md:grid</template>", "vue"),
+        ("erb_template <<~ERB\n  flex px-2.5 md:grid\nERB\n", "rb"),
+        ("x.addClass(flex).removeClass(px-2.5).addClass(md:grid)", "twig"),
+        ("flex[% x %]px-2.5[% y %]md:grid", "tt"),
+        ("[\"flex\",[\"px-2.5\"],\"md:grid\"]", "json"),
+        ("<p class=\"flex px-2.5 md:grid\">", "razor"),
+    ]
+    for (text, extension) in cases {
+        let found = names(text, extension).split(" ")
+        for name in ["flex", "px-2.5", "md:grid"] { assert "$extension $name ${found.contains(name)}" == "$extension $name true" }
+    }
+}

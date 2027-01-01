@@ -1,1 +1,1 @@
-Package { name: "hemowind.checks", src: ".", entry: "hemowind.checks.main", deps: [Dep { name: "hemowind" }] }
+Package { name: "hemowind.checks", src: ".", entry: "hemowind.checks.main", deps: [Dep { name: "hemowind" }, Dep { name: "hemowind.files" }] }

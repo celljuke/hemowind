@@ -1,0 +1,153 @@
+namespace hemowind.files
+
+/// Finds the files that `sources` ask for, sorted. Leaves out what Tailwind leaves out: files that
+/// Git ignores, `node_modules`, pictures and so on. `cwd` is the current folder.
+pub fn find_files(sources: [hemowind.Source], cwd: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries: Vec<Entry> = Vec.new()
+    for source in sources {
+        if source.pattern.is_empty() { continue }
+        let expanded: Option<Vec<str>> = try hemowind.expand_braces(source.pattern)
+        let patterns = expanded ?? [source.pattern.clone()].to_vec()
+        for pattern in patterns {
+            entries.push(to_entry(settle(hemowind.Source { base: source.base.clone(), pattern: pattern.clone(), negated: source.negated }), cwd))
+        }
+    }
+    entries = restrict(entries.view_of())
+    let roots: Vec<str> = Vec.new()
+    for entry in entries {
+        match entry {
+            .Folder(base) | .Forced(base) | .Pattern { base, .. } => { if !roots.contains(base) { roots.push(base.clone()) } }
+            .Ignored { .. } => { }
+        }
+    }
+    if roots.is_empty() { return Vec.new() }
+    let walk = Walk { rules: entry_rules(entries.view_of()), in_repository: has_repository(roots[0]), entries: move entries }
+    for root in roots {
+        if !is_folder(root) { continue }
+        let above = root.clone()
+        let parents: Vec<str> = Vec.new()
+        while above != "/" {
+            above = parent(above)
+            parents.push(above.clone())
+        }
+        walk.levels = Vec.new()
+        for i in 0..parents.len() { walk.levels.push(walk.read_level(parents[parents.len() - 1 - i])) }
+        let real: Option<str> = try std.sys.Fs.resolve(root)
+        walk.search(root, real ?? root.clone())
+    }
+    let found = walk.found.items_view().to_vec()
+    found.sort()
+    found
+}
+
+/// The ignore files of one folder.
+priv struct Level { ignore: Rules, git: Rules, exclude: Rules, is_repository: bool }
+
+priv struct Walk {
+    entries: Vec<Entry>,
+    rules: Vec<Rules>,
+    /// Whether the first root is in a Git repository. Then a `.gitignore` outside of one does not count.
+    in_repository: bool,
+    /// The folders above the current one, from the outside in.
+    levels: Vec<Level> = Vec.new(),
+    /// The real paths of the current folder and those around it, up to the root.
+    around: Vec<str> = Vec.new(),
+    found: Set<str> = Set.new(),
+}
+
+fn Walk.read_level(walk: Walk, folder: str) -> Level needs { std.sys.Fs } {
+    Level {
+        ignore: read_rules(folder, ".ignore", folder),
+        git: read_rules(folder, ".gitignore", folder),
+        exclude: read_rules(folder, ".git/info/exclude", folder),
+        is_repository: walk.in_repository && (exists(join(folder, ".git")) || exists(join(folder, ".jj"))),
+    }
+}
+
+/// Adds the files in `folder`. `real` is its path without links.
+fn Walk.search(mut walk: Walk, folder: str, real: str) needs { std.sys.Fs } {
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    let .Some(names) = listed else { return }
+    walk.levels.push(walk.read_level(folder))
+    walk.around.push(real.clone())
+    for name in names {
+        let path = join(folder, name.name)
+        let kind = name.kind
+        let place = join(real, name.name)
+        if kind == .Symlink {
+            let target: Option<str> = try std.sys.Fs.resolve(path)
+            let .Some(target) = target else { continue }
+            let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(target)
+            let .Some(stat) = stat else { continue }
+            kind = stat.kind
+            // A link to a folder around it would never end.
+            if kind == .Dir && walk.around.contains(target) { continue }
+            place = target.clone()
+        }
+        if kind == .Dir {
+            if walk.check(path, name.name, true) != .Ignore { walk.search(path, place) }
+        } else if kind == .File && walk.check(path, name.name, false) != .Ignore && walk.is_wanted(path) { let _ = walk.found.insert(path.clone()) }
+    }
+    let _: Option<Level> = try walk.levels.pop()
+    let _: Option<str> = try walk.around.pop()
+}
+
+fn Walk.check(walk: Walk, path: str, name: str, is_folder: bool) -> Verdict {
+    for i in 0..walk.rules.len() {
+        let verdict = walk.rules[walk.rules.len() - 1 - i].check(path, is_folder)
+        if verdict != .None { return verdict }
+    }
+    if is_skipped(name, is_folder) { return .Ignore }
+    let git: Verdict = .None
+    let exclude: Verdict = .None
+    let in_repository = false
+    for level in walk.levels { if level.is_repository { in_repository = true } }
+    let reads_git = in_repository || !walk.in_repository
+    for i in 0..walk.levels.len() {
+        let level = walk.levels[walk.levels.len() - 1 - i]
+        let verdict = level.ignore.check(path, is_folder)
+        if verdict != .None { return verdict }
+        if !reads_git { continue }
+        if git == .None { git = level.git.check(path, is_folder) }
+        if exclude == .None { exclude = level.exclude.check(path, is_folder) }
+        // The repository ends here.
+        if level.is_repository { reads_git = false }
+    }
+    if git != .None { git } else { exclude }
+}
+
+/// Whether an entry asks for the file, by its folder or by its pattern.
+fn Walk.is_wanted(walk: Walk, path: str) -> bool {
+    for entry in walk.entries {
+        match entry {
+            .Folder(base) | .Forced(base) => { if is_within(path, base) { return true } }
+            .Pattern { base, pattern } => {
+                let bytes: [u8] = path
+                let text: [u8] = pattern
+                if inside(path, base) is .Some(start) && glob(text[1..text.len()], bytes[start..bytes.len()]) { return true }
+            }
+            .Ignored { .. } => { }
+        }
+    }
+    false
+}
+
+priv fn read_rules(folder: str, name: str, root: str) -> Rules needs { std.sys.Fs } {
+    let rules = Rules { root: root.clone() }
+    let text: Option<Vec<u8>> = try std.sys.Fs.read(join(folder, name))
+    if text is .Some(text) { rules.add_lines(std.text.from_utf8_lossy(text)) }
+    rules
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<bool> = try std.sys.Fs.exists(path)
+    found ?? false
+}
+
+/// Whether there is a folder at `path`, or a link to one.
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let real: Option<str> = try std.sys.Fs.resolve(path)
+    let .Some(real) = real else { return false }
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(real)
+    stat is .Some(stat) && stat.kind == .Dir
+}

@@ -1,0 +1,158 @@
+namespace hemowind.files
+
+/// A [[hemowind.Source]] after looking at what is on disk. `base` is a folder.
+priv enum Entry {
+    /// Search the folder, except for what the rules leave out.
+    Folder(str),
+    /// Search the folder even though the rules leave it out, such as one in `node_modules`.
+    Forced(str),
+    /// Search for files that match.
+    Pattern { base: str, pattern: str },
+    /// Leave out what matches, or search it after all with a `!`.
+    Ignored { base: str, pattern: str },
+}
+
+/// Splits a path or pattern at its slashes. Leaves out the parts that mean nothing.
+priv fn parts_of(path: str) -> Vec<str> {
+    let parts: Vec<str> = Vec.new()
+    for part in path.split("/") { if !part.is_empty() && part != "." { parts.push(part.clone()) } }
+    parts
+}
+
+priv fn join(folder: str, name: str) -> str { if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" } }
+
+priv fn parent(folder: str) -> str {
+    try { std.path.parent(folder)? } catch { std.NotFound => "/" }
+}
+
+/// Moves the folders at the start of the pattern to its base.
+priv fn settle(source: hemowind.Source) -> hemowind.Source needs { std.sys.Fs } {
+    let resolved: Option<str> = try std.sys.Fs.resolve(source.base)
+    let base = resolved ?? source.base.clone()
+    if source.pattern.starts_with("/") { base = "/" }
+    let pattern = ""
+    let parts = parts_of(source.pattern)
+    for i in 0..parts.len() {
+        let part = parts[i].clone()
+        let in_pattern = !pattern.is_empty() || part.contains("*")
+        if !in_pattern && part == ".." { base = parent(base) }
+        else if !in_pattern && (i + 1 < parts.len() || is_folder(join(base, part))) { base = join(base, part) }
+        else { pattern.push("/$part") }
+    }
+    if pattern.is_empty() { pattern = "/**/*" }
+    hemowind.Source { base, pattern, negated: source.negated }
+}
+
+priv fn to_entry(source: hemowind.Source, cwd: str) -> Entry needs { std.sys.Fs } {
+    let base = source.base.clone()
+    if source.negated { return .Ignored { base, pattern: source.pattern.clone() } }
+    if source.pattern != "/**/*" { return .Pattern { base, pattern: source.pattern.clone() } }
+    for part in parts_of(base) { if is_listed(SKIPPED_FOLDERS, part) { return .Forced(base) } }
+    if is_ignored_folder(base, cwd) { .Forced(base) } else { .Folder(base) }
+}
+
+/// Whether the `.gitignore` of a folder above `base` leaves it out.
+priv fn is_ignored_folder(base: str, cwd: str) -> bool needs { std.sys.Fs } {
+    let in_repository = has_repository(base)
+    let folder = base.clone()
+    loop {
+        if folder != base {
+            let rules = read_rules(folder, ".gitignore", folder)
+            let path = base.clone()
+            loop {
+                let verdict = rules.check(path, true)
+                if verdict == .Ignore { return true }
+                if verdict == .Allow || path == folder { break }
+                path = parent(path)
+            }
+        }
+        if folder == "/" || exists(join(folder, ".git")) { return false }
+        // Files outside the project must not decide this.
+        if !in_repository && is_within(cwd, folder) { return false }
+        folder = parent(folder)
+    }
+}
+
+/// Whether `folder` or one above it holds a `.git`.
+priv fn has_repository(folder: str) -> bool needs { std.sys.Fs } {
+    let at = folder.clone()
+    loop {
+        if exists(join(at, ".git")) { return true }
+        if at == "/" { return false }
+        at = parent(at)
+    }
+}
+
+/// Makes sure that a pattern such as `/src/*.html` does not search the rest of its folder.
+priv fn restrict(entries: [Entry]) -> Vec<Entry> {
+    let open: Vec<str> = Vec.new()
+    let bases: Vec<str> = Vec.new()
+    for entry in entries {
+        match entry {
+            .Folder(base) | .Forced(base) => open.push(base.clone())
+            .Pattern { base, pattern } => {
+                bases.push(base.clone())
+                if pattern.contains("**") { open.push(base.clone()) }
+            }
+            .Ignored { .. } => { }
+        }
+    }
+    let closed: Set<str> = Set.new()
+    let out: Vec<Entry> = Vec.new()
+    for entry in entries {
+        if entry is .Pattern { base, pattern } && !holds(open, base) {
+            if closed.insert(base.clone()) {
+                // The folders that another entry needs must stay open.
+                let nested = bases.filter { other => other != base && is_within(other, base) }.len() > 0 || open.filter { other => is_within(other, base) }.len() > 0
+                out.push(.Ignored { base: base.clone(), pattern: if nested { "/*" } else { "*" } })
+            }
+            let folder = ""
+            let parts = parts_of(pattern)
+            for i in 0..parts.len() - 1 {
+                folder.push("/${parts[i]}")
+                out.push(.Ignored { base: base.clone(), pattern: "!$folder/" })
+            }
+        }
+        out.push(entry.clone())
+    }
+    out
+}
+
+priv fn is_within(path: str, folder: str) -> bool { inside(path, folder).is_some() }
+
+priv fn holds(folders: [str], path: str) -> bool {
+    for folder in folders { if is_within(path, folder) { return true } }
+    false
+}
+
+/// The rules that the entries add, in order. Those for the same folder stay together.
+priv fn entry_rules(entries: [Entry]) -> Vec<Rules> {
+    let all: Vec<Rules> = Vec.new()
+    for entry in entries {
+        let base = match entry { .Folder(base) | .Forced(base) => base.clone(), .Pattern { base, .. } | .Ignored { base, .. } => base.clone() }
+        if entry is .Folder(_) { continue }
+        if all.is_empty() || all[all.len() - 1].root != base { all.push(Rules { root: base }) }
+        let last = all.len() - 1
+        match entry {
+            .Folder(_) => { }
+            .Forced(_) => {
+                all[last].add("!/**/*")
+                all[last].list.push(Rule { patterns: Vec.new(), allow: false, only_folders: false, binary: true })
+            }
+            .Ignored { pattern, .. } => all[last].add(pattern)
+            .Pattern { pattern, .. } => {
+                if !pattern.contains("**") { all[last].add("!$pattern") }
+                else if extension_of(pattern) is .Some(extension) { all[last].add("!*.$extension") }
+            }
+        }
+    }
+    all
+}
+
+/// What follows the last `.` of the file name, unless the name starts with it.
+pub fn extension_of(path: str) -> Option<str> {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let dot: Option<u64> = try std.text.rfind(name, ".")
+    if dot is .Some(dot) && dot > 0 { .Some(name[dot + 1..name.len()].clone()) } else { .None }
+}

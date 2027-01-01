@@ -1,7 +1,7 @@
 namespace hemowind
 
 /// Writes out every combination of a pattern such as `{hover:,}p-{1..3}`.
-priv fn expand_braces(pattern: str) -> Vec<str> fails { Invalid } {
+pub fn expand_braces(pattern: str) -> Vec<str> fails { Invalid } {
     let .Some(open) = find(pattern, "{", 0) else { return [pattern.clone()].to_vec() }
     let last: Option<u64> = try std.text.rfind(pattern, "}")
     let close = last ?? 0

@@ -6,6 +6,8 @@ namespace hemowind
     nested: bool = false,
     /// Inside a stylesheet that must not print.
     in_reference: bool = false,
+    /// The [[read_css]] node of the stylesheet, which holds its folder.
+    sheet: u64 = 0,
 }
 
 /// Reads the Tailwind at-rules inside `id`, and removes or replaces them.
@@ -22,6 +24,7 @@ fn Found.read(mut found: Found, mut tree: Tree, id: u64, scope: Scope, mut out: 
         found.read_children(mut tree, id, Scope {
             nested: scope.nested || kind != .Context,
             in_reference: scope.in_reference || (kind == .Context && tree.all[id].name == REFERENCE),
+            sheet: if kind == .Context && !tree.all[id].value.is_empty() { id } else { scope.sheet },
         })?
         out.push(id)
         return
@@ -31,8 +34,15 @@ fn Found.read(mut found: Found, mut tree: Tree, id: u64, scope: Scope, mut out: 
         "@tailwind" if params.starts_with("utilities") => {
             if found.utilities.is_some() || scope.in_reference { return }
             for param in segment(params, ' ') {
-                if !param.starts_with("source(") || param == "source(none)" { continue }
-                if !is_quoted(param[7..param.len() - 1]) { fail Invalid { message: "`source(…)` paths must be quoted." } }
+                if !param.starts_with("source(") { continue }
+                let path = param[7..param.len() - 1].clone()
+                if path == "none" {
+                    found.root = .None
+                    continue
+                }
+                if !is_quoted(path) { fail Invalid { message: "`source(…)` paths must be quoted." } }
+                let sheet = found.source_sheet ?? scope.sheet
+                found.root = .Folder(Source { base: tree.all[sheet].value.clone(), pattern: path[1..path.len() - 1].clone() })
             }
             found.utilities = .Some(id)
             found.any = true
@@ -45,7 +55,10 @@ fn Found.read(mut found: Found, mut tree: Tree, id: u64, scope: Scope, mut out: 
             let inline = path.starts_with("inline(")
             if inline { path = path[7..path.len() - 1].trim().clone() }
             if !is_quoted(path) { fail Invalid { message: "`@source` paths must be quoted." } }
-            if !inline { return }
+            if !inline {
+                found.sources.push(Source { base: tree.all[scope.sheet].value.clone(), pattern: path[1..path.len() - 1].clone(), negated: params.starts_with("not ") })
+                return
+            }
             for source in segment(path[1..path.len() - 1], ' ') {
                 for name in expand_braces(source)? { if params.starts_with("not ") { found.ignored.push(name.clone()) } else { found.inline.push(name.clone()) } }
             }
@@ -61,7 +74,7 @@ fn Found.read(mut found: Found, mut tree: Tree, id: u64, scope: Scope, mut out: 
         "@media" => {
             let rest: Vec<str> = Vec.new()
             for param in segment(params, ' ') {
-                if param.starts_with("source(") { let _ = add_source(mut tree, id, param) }
+                if param.starts_with("source(") { if add_source(mut tree, id, param) { found.source_sheet = .Some(scope.sheet) } }
                 else if param.starts_with("theme(") { add_theme_options(mut tree, id, param[6..param.len() - 1], param.contains("reference"))? }
                 else if param.starts_with("prefix(") { add_theme_options(mut tree, id, param, false)? }
                 else if param == "important" { found.important = true }

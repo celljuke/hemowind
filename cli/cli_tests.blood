@@ -1,0 +1,72 @@
+namespace hemowind.cli
+
+priv fn save(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder_of(path))?
+    std.sys.write_text(path, text)?
+}
+
+priv fn refusal(args: [str]) -> str needs { std.sys.Fs } {
+    try {
+        let _ = read_options(args)?
+        ""
+    } catch { Problem { message } => message }
+}
+
+test "reads the options" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        let options = read_options(["-i", "a/../in.css", "--output=/o.css", "--watch", "--poll", "50", "--cwd", "/p"])?
+        assert options.input == "/p/in.css" && options.output == "/o.css" && options.watch && options.interval == 50
+        assert refusal(["--cwd", "/p", "-i"]) == "-i needs a value."
+        assert refusal(["--cwd", "/p", "-i", "a.css", "-o", "./a.css"]) == "The input and the output are the same file."
+        assert refusal(["--cwd", "/p", "--minify"]) == "--minify does not work yet."
+        assert refusal(["--cwd", "/p", "--nope"]).contains("no option --nope")
+        assert refusal(["--cwd", "/p", "--watch"]).contains("needs an --output")
+        assert refusal(["--cwd", "/nope"]).contains("does not exist")
+    }
+}
+
+test "finds imports in packages" {
+    provide { std.sys.MemFs } {
+        save("/p/node_modules/@a/b/package.json", "{\"exports\":{\".\":{\"import\":\"./x.js\",\"style\":\"./x.css\"},\"./t/*\":\"./css/*.css\"}}")?
+        save("/p/node_modules/@a/b/x.css", "")?
+        save("/p/node_modules/@a/b/css/c.css", "")?
+        save("/p/node_modules/d/package.json", "{\"style\":\"main.css\"}")?
+        save("/p/node_modules/d/main.css", "")?
+        save("/p/src/e.css", "")?
+        assert find_import("@a/b", "/p/src") == .Some("/p/node_modules/@a/b/x.css")
+        assert find_import("@a/b/t/c", "/p/src") == .Some("/p/node_modules/@a/b/css/c.css")
+        assert find_import("@a/b/css/c.css", "/p/src").is_none()
+        assert find_import("d", "/p/src") == .Some("/p/node_modules/d/main.css")
+        assert find_import("./e", "/p/src") == .Some("/p/src/e.css")
+        assert find_import("e.css", "/p/src").is_none()
+    }
+}
+
+test "builds again only after a change" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs } {
+            save("/p/in.css", "@import \"tailwindcss\" source(none); @source \"./src\"; @import \"./more.css\";")?
+            save("/p/more.css", ".more { color: red }")?
+            save("/p/src/a.html", "flex")?
+            save("/p/b.html", "grid")?
+            let build = Build { options: read_options(["--cwd", "/p", "-i", "in.css", "-o", "out/o.css"])? }
+            build.compile()?
+            let css = std.sys.Fs.read_text("/p/out/o.css")?
+            assert css.contains(".flex {") && css.contains(".more {") && !css.contains(".grid {")
+            assert !build.has_changed()
+            save("/p/b.html", "grid p-4")?
+            assert !build.has_changed()
+            save("/p/src/c.html", "underline")?
+            assert build.has_changed()
+            build.compile()?
+            assert std.sys.Fs.read_text("/p/out/o.css")?.contains(".underline {")
+            std.sys.Fs.remove("/p/src/c.html")?
+            assert build.has_changed()
+            build.compile()?
+            assert !std.sys.Fs.read_text("/p/out/o.css")?.contains(".underline {")
+            save("/p/more.css", ".more { color: green; }")?
+            assert build.has_changed()
+        }
+    }
+}

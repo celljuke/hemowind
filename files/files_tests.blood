@@ -1,0 +1,75 @@
+namespace hemowind.files
+
+priv fn source(pattern: str) -> hemowind.Source {
+    if pattern.starts_with("not ") { hemowind.Source { base: "/p", pattern: pattern[4..pattern.len()].clone(), negated: true } }
+    else { hemowind.Source { base: "/p", pattern: pattern.clone() } }
+}
+
+/// Makes the files of a small project.
+priv fn make_project() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = [
+        ("/p/a.html", ""), ("/p/a.png", ""), ("/p/a.log", ""), ("/p/.env", ""), ("/p/.gitignore", "dist\n*.tmp\n!keep.tmp\n/src/only\n"),
+        ("/p/x.tmp", ""), ("/p/keep.tmp", ""), ("/p/dist/b.html", ""), ("/p/node_modules/ui/c.js", ""), ("/p/node_modules/ui/c.png", ""),
+        ("/p/src/d.js", ""), ("/p/src/d.html", ""), ("/p/src/only/e.js", ""), ("/p/lib/src/only/f.js", ""),
+    ]
+    for (path, text) in all {
+        std.sys.Fs.make_dir_all(parent(path))?
+        std.sys.write_text(path, text)?
+    }
+}
+
+/// The files that the patterns find, without the `/p/` at the start.
+priv fn search(patterns: [str]) -> str needs { std.sys.Fs } {
+    let found = find_files(patterns.to_vec().map { pattern => source(pattern) }, "/p")
+    std.text.join(found.map { path => path[3..path.len()].clone() }, " ")
+}
+
+test "leaves out what Git ignores and what is not source" {
+    provide { std.sys.MemFs } {
+        make_project()?
+        assert search(["**/*"]) == "a.html keep.tmp lib/src/only/f.js src/d.html src/d.js"
+    }
+}
+
+test "searches what a source asks for" {
+    provide { std.sys.MemFs } {
+        make_project()?
+        assert search(["src"]) == "src/d.html src/d.js"
+        assert search(["src/*.js"]) == "src/d.js"
+        assert search(["src/*.{js,html}"]) == "src/d.html src/d.js"
+        assert search(["**/*.html"]) == "a.html src/d.html"
+        assert search(["**/*", "not src"]) == "a.html keep.tmp lib/src/only/f.js"
+        assert search(["**/*", "not **/*.js"]) == "a.html keep.tmp src/d.html"
+        assert search(["missing", "missing/*.js"]) == ""
+    }
+}
+
+test "searches ignored files that a source names" {
+    provide { std.sys.MemFs } {
+        make_project()?
+        assert search(["dist"]) == "dist/b.html"
+        assert search(["node_modules/ui"]) == "node_modules/ui/c.js"
+        assert search(["a.png"]) == "a.png"
+        assert search(["x.tmp"]) == "x.tmp"
+    }
+}
+
+test "stops at the repository" {
+    provide { std.sys.MemFs } {
+        make_project()?
+        assert search(["src/only"]) == "src/only/e.js"
+        std.sys.write_text("/.gitignore", "*.html")?
+        assert search(["**/*"]) == "keep.tmp lib/src/only/f.js src/d.js"
+        std.sys.Fs.make_dir_all("/p/.git/info")?
+        assert search(["**/*"]) == "a.html keep.tmp lib/src/only/f.js src/d.html src/d.js"
+        std.sys.write_text("/p/.git/info/exclude", "src")?
+        assert search(["**/*"]) == "a.html keep.tmp"
+    }
+}
+
+test "matches patterns" {
+    let yes = [("*.js", "a.js"), ("**/a", "a"), ("**/a", "b/c/a"), ("a/**", "a/b/c"), ("a/**/b", "a/b"), ("a?c", "abc"), ("[a-c]x", "bx"), ("[!a]x", "bx"), ("\\*", "*"), ("[x", "[x")]
+    for (pattern, text) in yes { assert "$pattern $text ${glob(pattern, text)}" == "$pattern $text true" }
+    let no = [("*.js", "a/b.js"), ("a", "ab"), ("a?c", "a/c"), ("[a-c]x", "dx"), ("[!a]x", "ax"), ("**/a", "ba"), ("a/**/b", "ab")]
+    for (pattern, text) in no { assert "$pattern $text ${glob(pattern, text)}" == "$pattern $text false" }
+}

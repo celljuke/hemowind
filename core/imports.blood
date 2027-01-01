@@ -44,6 +44,7 @@ priv fn resolve_imports(mut tree: Tree, id: u64, base: str, sheets: [Sheet], dep
             continue
         }
         let inner = read_css(mut tree, sheets[position].css)?
+        tree.all[inner].value = sheets[position].base.clone()
         resolve_imports(mut tree, inner, sheets[position].base, sheets, depth + 1, mut missing)?
         if target.layer is .Some(layer) { inner = wrap(mut tree, "@layer", layer, inner) }
         if reference { inner = wrap(mut tree, "@media", REFERENCE, inner) }

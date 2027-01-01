@@ -1,0 +1,552 @@
+namespace hemowind
+
+/// Blanks out the parts of a template that would hide the classes next to them. The result is as
+/// long as `source`.
+priv fn prepare(source: [u8], extension: str) -> Vec<u8> {
+    match extension {
+        "clj" | "cljs" | "cljc" => prepare_clojure(source)
+        "heex" | "eex" | "ex" | "exs" => prepare_elixir(source)
+        "cshtml" | "razor" => swap(swap(source, "@@", " @").view_of(), "@(\"@\")", "     @")
+        "haml" => prepare_haml(source)
+        "json" | "jsonl" | "ndjson" => prepare_json(source)
+        "md" | "mdx" => prepare_markdown(source)
+        "pug" => prepare_pug(source)
+        "rb" | "erb" => prepare_ruby(source)
+        "slim" | "slang" => prepare_slim(source)
+        "svelte" => split_class_names(source)
+        "rs" => prepare_rust(source)
+        "tt" | "tt2" | "tx" => swap(swap(source, "[%", " %").view_of(), "%]", "% ")
+        "twig" => prepare_twig(source)
+        "vue" => prepare_vue(source)
+        _ => source.to_vec()
+    }
+}
+
+/// Replaces each `old` with `new`, which has the same length.
+priv fn swap(source: [u8], old: str, new: str) -> Vec<u8> {
+    let out = source.to_vec()
+    let i: u64 = 0
+    while i + old.len() <= source.len() {
+        if !has(source, i, old) {
+            i = i + 1
+            continue
+        }
+        for k in 0..new.len() { out[i + k] = new.byte(k) }
+        i = i + old.len()
+    }
+    out
+}
+
+/// Whether `text` is at `i`.
+priv fn has(source: [u8], i: u64, text: str) -> bool {
+    if i + text.len() > source.len() { return false }
+    for k in 0..text.len() { if source[i + k] != text.byte(k) { return false } }
+    true
+}
+
+/// Splits the name from `class:` in Svelte and Leptos.
+priv fn split_class_names(source: [u8]) -> Vec<u8> {
+    swap(swap(swap(source, " class:", " class ").view_of(), "\tclass:", " class ").view_of(), "\nclass:", " class ")
+}
+
+/// Goes from the quote at `i` to the one that closes it, or to the end.
+priv fn skip_string(s: [u8], mut i: u64) {
+    let quote = s[i]
+    i = i + 1
+    while i < s.len() && s[i] != quote { i = i + if s[i] == '\\' { 2 } else { 1 } }
+}
+
+priv fn blank(mut out: Vec<u8>, i: u64) { if i < out.len() { out[i] = ' ' } }
+
+/// Blanks the `.` at `i` when it splits two classes. It does not in `px-2.5`, but it does in `p-2.2xl:flex`.
+priv fn split_at_dot(s: [u8], i: u64, mut out: Vec<u8>) {
+    let inside = i > 0 && is_number(s[i - 1]) && is_number(byte_at(s, i + 1))
+    let variant = i + 1
+    if !inside || read_variant_name(s, mut variant) { blank(mut out, i) }
+}
+
+priv fn prepare_json(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '"' { skip_string(s, mut i) }
+        else if s[i] == '[' || s[i] == ']' || s[i] == '{' || s[i] == '}' { blank(mut out, i) }
+        i = i + 1
+    }
+    out
+}
+
+/// Splits the classes in a directive such as `{.flex.p-4}`.
+priv fn prepare_markdown(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    let inside = false
+    let depth: u64 = 0
+    for i in 0..s.len() {
+        let b = s[i]
+        if !inside {
+            if b != '{' { continue }
+            inside = true
+            blank(mut out, i)
+        } else if is_open(b) || b == '<' { depth = depth + 1 }
+        else if depth > 0 { if is_close(b) || b == '>' { depth = depth - 1 } }
+        else if b == '}' || b == '.' {
+            if b == '}' { inside = false }
+            blank(mut out, i)
+        }
+    }
+    out
+}
+
+/// Blanks the brackets of `addClass(…)` and `removeClass(…)`.
+priv fn prepare_twig(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    let depth: u64 = 0
+    for i in 0..s.len() {
+        if s[i] == '(' {
+            let call = (i >= 8 && has(s, i - 8, "addClass")) || (i >= 11 && has(s, i - 11, "removeClass"))
+            if depth == 0 && !call { continue }
+            if depth == 0 { blank(mut out, i) }
+            depth = depth + 1
+        } else if s[i] == ')' && depth > 0 {
+            depth = depth - 1
+            if depth == 0 { blank(mut out, i) }
+        }
+    }
+    out
+}
+
+/// Blanks the brackets of sigils such as `~w[flex p-4]`.
+priv fn prepare_elixir(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    let i: u64 = 0
+    while i < s.len() {
+        let kind = byte_at(s, i + 1)
+        let sigil = s[i] == '~' && (kind == 'c' || kind == 'C' || kind == 's' || kind == 'S' || kind == 'w' || kind == 'W')
+        if !sigil {
+            i = i + 1
+            continue
+        }
+        i = i + 2
+        if !is_open(byte_at(s, i)) { continue }
+        blank(mut out, i)
+        let open = Open {}
+        open.change(s[i])
+        while i < s.len() {
+            i = i + 1
+            let b = byte_at(s, i)
+            if b == '\\' { i = i + 2 }
+            else if is_open(b) || (is_close(b) && !open.stack.is_empty()) {
+                open.change(b)
+                if open.stack.is_empty() {
+                    blank(mut out, i)
+                    break
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Prepares the inside of `<template lang="pug">`.
+priv fn prepare_vue(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    if !is_utf8(s) { return out }
+    let end = s.len()
+    while end > 0 && !has(s, end - 1, "</template>") { end = end - 1 }
+    if end == 0 { return out }
+    end = end - 1
+    for i in 0..end {
+        if !has(s, i, "<template lang=\"") && !has(s, i, "<template lang='") { continue }
+        let name = i + 16
+        let close = name
+        while close < end && s[close] != '"' && s[close] != '\'' { close = close + 1 }
+        if close + 2 > end || s[close + 1] != '>' { continue }
+        replace_part(s, close + 2, end, s[name..close], mut out)
+        return out
+    }
+    out
+}
+
+priv fn is_utf8(s: [u8]) -> bool {
+    let text: Option<str> = try std.text.from_utf8_slice(s)
+    text.is_some()
+}
+
+/// Prepares the bytes from `start` to `end` as a file with the extension `language`.
+priv fn replace_part(s: [u8], start: u64, end: u64, language: [u8], mut out: Vec<u8>) {
+    let part = prepare(s[start..end], std.text.from_utf8_lossy(language))
+    for i in 0..part.len() { out[start + i] = part[i] }
+}
+
+priv fn prepare_rust(source: [u8]) -> Vec<u8> {
+    let s = split_class_names(source)
+    let out = s.clone()
+    let maud = false
+    for i in 0..s.len() { if has(s, i, "html!") { maud = true } }
+    if !maud { return out }
+    let open = Open {}
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == '\\' { i = i + 1 }
+        else if b == '"' {
+            blank(mut out, i)
+            skip_string(s, mut i)
+            blank(mut out, i)
+        } else if b == '.' { if open.stack.is_empty() { split_at_dot(s, i, mut out) } }
+        else if b == '[' {
+            open.change(b)
+            if i == 0 || s[i - 1] != '-' { blank(mut out, i) }
+        } else if b == ']' && !open.stack.is_empty() { open.change(b) }
+        i = i + 1
+    }
+    out
+}
+
+priv fn prepare_pug(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    let open = Open {}
+    // Whether the outer bracket is the `(` of a list of attributes.
+    let in_attributes = false
+    let at_line_start = true
+    // Before the first space of a line, where the tag and its classes are.
+    let in_tag = false
+    // Right after the `:` of `li: a(…)`, where a space does not end the tag.
+    let after_colon = false
+    // The quote of the string around `i`, or 0.
+    let quote: u8 = 0
+    let quote_start: u64 = 0
+    // After a quote that never closes on this line.
+    let quotes_are_text = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if quote != 0 {
+            if b == '\\' { i = i + 1 }
+            else if b == quote { quote = 0 }
+            else if quote != '`' && (b == '\n' || i + 1 == s.len()) {
+                quote = 0
+                quotes_are_text = true
+                i = quote_start
+            }
+            i = i + 1
+            continue
+        }
+        if at_line_start && b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+            at_line_start = false
+            in_tag = is_letter(b) || b == '.' || b == '#' || b == '+'
+        }
+        if b == '\n' {
+            if !in_attributes {
+                open.stack.clear()
+                at_line_start = true
+                in_tag = false
+                after_colon = false
+            }
+        } else if is_quote(b) && in_attributes && !quotes_are_text {
+            quote = b
+            quote_start = i
+        } else if b == ' ' || b == '\t' { if open.stack.is_empty() && !after_colon { in_tag = false } }
+        else if b == ':' { if open.stack.is_empty() { after_colon = true } }
+        else if b == '.' {
+            if open.stack.is_empty() { split_at_dot(s, i, mut out) }
+            else {
+                i = i + 1
+                continue
+            }
+        } else if is_open(b) {
+            let before = if i == 0 { 0 } else { s[i - 1] }
+            if b == '(' && open.stack.is_empty() && before != '-' && before != '/' {
+                blank(mut out, i)
+                in_attributes = in_tag
+            }
+            open.change(b)
+        } else if is_close(b) && !open.stack.is_empty() {
+            open.change(b)
+            if open.stack.is_empty() { in_attributes = false }
+        }
+        if b != ' ' && b != '\t' && b != ':' { after_colon = false }
+        if b == '\n' { quotes_are_text = false }
+        i = i + 1
+    }
+    out
+}
+
+priv fn prepare_slim(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    let open = Open {}
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        let before = if i == 0 { 0 } else { s[i - 1] }
+        if b == '.' { if open.stack.is_empty() { split_at_dot(s, i, mut out) } }
+        else if starts_word_list(s, i) { blank_word_list(s, mut i, mut out) }
+        else if is_open(b) {
+            if open.stack.is_empty() && ((b == '[' && is_word(before)) || (b == '(' && before != '-' && before != '/')) { blank(mut out, i) }
+            open.change(b)
+        } else if is_close(b) && !open.stack.is_empty() { open.change(b) }
+        i = i + 1
+    }
+    out
+}
+
+/// Whether Ruby's `%w[flex p-4]` starts at `i`. The `%` in `50%w` is something else.
+priv fn starts_word_list(s: [u8], i: u64) -> bool {
+    let kind = byte_at(s, i + 1)
+    if s[i] != '%' || (kind != 'w' && kind != 'W') { return false }
+    i == 0 || !ends_value(s[i - 1])
+}
+
+priv fn ends_value(b: u8) -> bool { is_word(b) || b == '_' || is_close(b) }
+
+/// The bracket or mark that closes a list opened by `b`, or 0 when `b` cannot open one.
+priv fn list_end(b: u8) -> u8 {
+    if b == '[' { return ']' }
+    if b == '(' { return ')' }
+    if b == '{' { return '}' }
+    if b == '<' { return '>' }
+    if b > ' ' && b < 127 && !is_word(b) { b } else { 0 }
+}
+
+/// Blanks the marks around the list at `i`, and goes to its end.
+priv fn blank_word_list(s: [u8], mut i: u64, mut out: Vec<u8>) {
+    let start = byte_at(s, i + 2)
+    let end = list_end(start)
+    if end == 0 { return }
+    for k in i..i + 3 { blank(mut out, k) }
+    i = i + 3
+    let depth: u64 = 1
+    while i < s.len() {
+        let b = s[i]
+        if b == '\\' && end != '\\' {
+            if byte_at(s, i + 1) == ' ' { blank(mut out, i) }
+            i = i + 1
+        } else if b == start && start != end { depth = depth + 1 }
+        else if b == end {
+            depth = depth - 1
+            if depth == 0 {
+                blank(mut out, i)
+                return
+            }
+        }
+        i = i + 1
+    }
+}
+
+priv fn prepare_haml(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    let open = Open {}
+    let line: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == '\\' {
+            i = i + 2
+            continue
+        }
+        if b == '\n' {
+            line = i
+            i = i + 1
+            continue
+        }
+        if (b == '-' || b == '/' || b == '=' || b == '~') && is_all_blank(s[line..i]) {
+            let start = i + 1
+            line = skip_block(s, mut i, line)
+            // `-#` and `/` start comments, and the other marks start Ruby code.
+            if b != '/' && (b != '-' || byte_at(s, start) != '#') && start <= line { replace_part(s, start, line, "rb", mut out) }
+        } else if b == '.' { if open.stack.is_empty() { split_at_dot(s, i, mut out) } }
+        else if starts_word_list(s, i) { blank_word_list(s, mut i, mut out) }
+        else if (b == '#' || b == '=') && open.stack.is_empty() { blank(mut out, i) }
+        else if is_open(b) {
+            if open.stack.is_empty() { blank(mut out, i) }
+            open.change(b)
+        } else if is_close(b) && !open.stack.is_empty() {
+            open.change(b)
+            if open.stack.is_empty() { blank(mut out, i) }
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn is_all_blank(s: [u8]) -> bool {
+    for b in s { if !is_blank(b) { return false } }
+    true
+}
+
+/// Goes to the end of the Haml block that starts at `i`, and returns that place. `line` is where
+/// the last line ended.
+priv fn skip_block(s: [u8], mut i: u64, line: u64) -> u64 {
+    let only_after_comma = s[i] == '='
+    let level = if i > line { i - line - 1 } else { 0 }
+    let last = line
+    while i < s.len() && s[i] != '\n' { i = i + 1 }
+    if only_after_comma && s[i - 1] != ',' { return i }
+    while i < s.len() {
+        if s[i] == '\\' {
+            i = i + 2
+            continue
+        }
+        if s[i] == '\n' {
+            last = i
+            if only_after_comma && s[i - 1] != ',' { break }
+            i = i + 1
+            continue
+        }
+        if !is_blank(s[i]) { break }
+        let done = false
+        while i < s.len() && is_blank(s[i]) {
+            if s[i] == '\n' {
+                last = i
+                if only_after_comma && s[i - 1] != ',' {
+                    done = true
+                    break
+                }
+            }
+            i = i + 1
+        }
+        if done || (if i > last { i - last - 1 } else { 0 }) < level { break }
+        i = i + 1
+    }
+    if last == line { return std.num.min(i, s.len()) }
+    i = last
+    last
+}
+
+priv fn prepare_ruby(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    if is_utf8(s) { prepare_templates(s, mut out) }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        let next = byte_at(s, i + 1)
+        let before = if i == 0 { 0 } else { s[i - 1] }
+        if b == '"' || b == '\'' { skip_string(s, mut i) }
+        else if b == '#' && before != '%' && next != '{' {
+            while i < s.len() && s[i] != '\n' {
+                blank(mut out, i)
+                i = i + 1
+            }
+        } else if b == '%' && (next == 'w' || next == 'W' || next == 'p') && !ends_value(before) {
+            i = i + 2
+            let end = if byte_at(s, i) == ' ' { '\n' } else { list_end(byte_at(s, i)) }
+            if end != 0 {
+                blank(mut out, i)
+                i = i + 1
+                skip_ruby_list(s, mut i, end, mut out)
+                // The mark that ends the list can start the next thing.
+                continue
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Goes to the end of a `%w[…]`, and blanks it.
+priv fn skip_ruby_list(s: [u8], mut i: u64, end: u8, mut out: Vec<u8>) {
+    let open = Open {}
+    while i < s.len() {
+        let b = s[i]
+        if b == '\\' && end != '\\' {
+            if byte_at(s, i + 1) == ' ' { blank(mut out, i) }
+            i = i + 1
+        } else if is_open(b) || (b == '<' && end == '>') { open.change(b) }
+        else if !open.stack.is_empty() && (is_close(b) || (b == '>' && end == '>')) { if !open.change(b) { i = i + 1 } }
+        else if b == end {
+            if end != '\n' { blank(mut out, i) }
+            return
+        }
+        i = i + 1
+    }
+}
+
+/// Prepares text such as `erb_template <<~ERB … ERB`.
+priv fn prepare_templates(s: [u8], mut out: Vec<u8>) {
+    for line in 0..s.len() {
+        if line + 1 < s.len() && s[line + 1] != '\n' { continue }
+        // This is the last byte of a line, which must end with `<<~NAME`.
+        let body = line + 1
+        let name = body
+        while name > 0 && s[name - 1] >= 'A' && s[name - 1] <= 'Z' { name = name - 1 }
+        let end = name
+        if end > 0 && (s[end - 1] == '-' || s[end - 1] == '~') { end = end - 1 }
+        if name == body || end < 2 || !has(s, end - 2, "<<") { continue }
+        end = end - 2
+        while end > 0 && is_blank(s[end - 1]) { end = end - 1 }
+        if end < 10 || !has(s, end - 9, "_template") { continue }
+        let language = end - 9
+        while language > 0 && (is_lower(s[language - 1]) || is_number(s[language - 1]) || s[language - 1] == '_' || s[language - 1] == '-') { language = language - 1 }
+        if language == end - 9 { continue }
+        let close = template_end(s, body, s[name..body])
+        if close is .Some(close) { replace_part(s, body, close, s[language..end - 9], mut out) }
+    }
+}
+
+/// Where the line that starts with `name` begins, with the blank lines before it.
+priv fn template_end(s: [u8], body: u64, name: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        if i > 0 && s[i - 1] != '\n' {
+            i = i + 1
+            continue
+        }
+        let start = i
+        while i < s.len() && is_blank(s[i]) { i = i + 1 }
+        let word = i
+        while i < s.len() && s[i] >= 'A' && s[i] <= 'Z' { i = i + 1 }
+        if start >= body && std.bytes.cmp(s[word..i], name) == .Equal { return .Some(start) }
+        if i == start { i = i + 1 }
+    }
+    .None
+}
+
+/// Keeps only the strings and the keywords, such as `:div.flex`.
+priv fn prepare_clojure(source: [u8]) -> Vec<u8> {
+    let s = swap(source, ":class", "      ")
+    let out = s.clone()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        let next = byte_at(s, i + 1)
+        if b == '"' { blank_quotes(s, mut i, mut out) }
+        else if b == ';' && next == ';' { 
+            while i < s.len() && s[i] != '\n' {
+                blank(mut out, i)
+                i = i + 1
+            }
+        }
+        else if b == ':' || (b == '\'' && next != '[' && next != '(' && !is_blank(next)) {
+            blank(mut out, i)
+            i = i + 1
+            while i < s.len() && is_keyword_byte(s[i]) {
+                if b == ':' && s[i] == '.' && !(is_number(s[i - 1]) && is_number(byte_at(s, i + 1))) { blank(mut out, i) }
+                i = i + 1
+            }
+            blank(mut out, i)
+        } else if b == '\'' && !is_blank(next) {
+            blank(mut out, i)
+            blank(mut out, i + 1)
+            i = i + 1
+            let end: u8 = if next == '[' { ']' } else { ')' }
+            while i < s.len() && s[i] != end {
+                if s[i] == '"' { blank_quotes(s, mut i, mut out) }
+                i = i + 1
+            }
+            blank(mut out, i)
+        } else { blank(mut out, i) }
+        i = i + 1
+    }
+    out
+}
+
+/// Goes to the end of the string at `i`, and blanks its quotes.
+priv fn blank_quotes(s: [u8], mut i: u64, mut out: Vec<u8>) {
+    blank(mut out, i)
+    skip_string(s, mut i)
+    blank(mut out, i)
+}
+
+priv fn is_keyword_byte(b: u8) -> bool {
+    is_word(b) || b == '!' || b == '#' || b == '%' || b == '*' || b == '+' || b == '-' || b == '.' || b == '/' || b == ':' || b == '_'
+}

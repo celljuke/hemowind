@@ -1,0 +1,134 @@
+namespace hemowind.files
+
+/// What some rules say about a path.
+@derive(Copy, Eq, Show) priv enum Verdict { None, Ignore, Allow }
+
+/// A line of a `.gitignore`.
+priv struct Rule {
+    patterns: Vec<str>,
+    allow: bool,
+    only_folders: bool,
+    /// Matches the files that are not text, instead of `patterns`.
+    binary: bool = false,
+}
+
+/// The rules for what is inside the folder `root`, as in a `.gitignore`. The last one that matches counts.
+priv struct Rules { root: str, list: Vec<Rule> = Vec.new() }
+
+/// Adds the lines of a `.gitignore`.
+fn Rules.add_lines(mut rules: Rules, text: str) {
+    let start: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+    let body = text[start..text.len()].clone()
+    for line in body.split("\n") { rules.add(if line.ends_with("\r") { line[0..line.len() - 1] } else { line }) }
+}
+
+fn Rules.add(mut rules: Rules, text: str) {
+    if text.starts_with("#") { return }
+    let line = if text.ends_with("\\ ") { text.clone() } else { text.trim_end().clone() }
+    if line.is_empty() { return }
+    let allow = line.starts_with("!")
+    let from_root = false
+    if allow || line.starts_with("\\!") || line.starts_with("\\#") { line = line[1..line.len()].clone() }
+    if line.starts_with("/") {
+        from_root = true
+        if allow || !text.starts_with("\\") { line = line[1..line.len()].clone() }
+    }
+    let only_folders = line.ends_with("/")
+    if only_folders { line = line[0..line.len() - 1].clone() }
+    if !from_root && !line.contains("/") && line != "**" { line = "**/$line" }
+    // What is inside the folder, but not the folder itself.
+    if line.ends_with("/**") { line.push("/*") }
+    let patterns: Option<Vec<str>> = try hemowind.expand_braces(line)
+    if patterns is .Some(patterns) { rules.list.push(Rule { patterns: patterns.clone(), allow, only_folders }) }
+}
+
+/// What the rules say about `path`, which is an absolute path.
+fn Rules.check(rules: Rules, path: str, is_folder: bool) -> Verdict {
+    if rules.list.is_empty() { return .None }
+    let .Some(start) = inside(path, rules.root) else { return .None }
+    let bytes: [u8] = path
+    let i = rules.list.len()
+    while i > 0 {
+        i = i - 1
+        let rule = rules.list[i]
+        if rule.only_folders && !is_folder { continue }
+        if rule.binary && has_ending(path, BINARY_ENDINGS) { return .Ignore }
+        for pattern in rule.patterns { if glob(pattern, bytes[start..bytes.len()]) { return if rule.allow { .Allow } else { .Ignore } } }
+    }
+    .None
+}
+
+/// Where the part of `path` below `folder` starts, or nothing when it is not inside. A folder is
+/// inside itself.
+priv fn inside(path: str, folder: str) -> Option<u64> {
+    if path == folder { return .Some(path.len()) }
+    if folder == "/" { return .Some(1) }
+    if path.len() > folder.len() && path.byte(folder.len()) == '/' && path.starts_with(folder) { .Some(folder.len() + 1) } else { .None }
+}
+
+/// Whether `text` matches a pattern with `*`, `**`, `?` and `[a-z]`. Only `**` matches a `/`.
+priv fn glob(pattern: [u8], text: [u8]) -> bool {
+    let p: u64 = 0
+    let t: u64 = 0
+    while p < pattern.len() {
+        let b = pattern[p]
+        if b == '*' {
+            let stars = p
+            while p < pattern.len() && pattern[p] == '*' { p = p + 1 }
+            let whole = p - stars == 2 && (stars == 0 || pattern[stars - 1] == '/')
+            if whole && p == pattern.len() { return true }
+            let rest = pattern[p..pattern.len()]
+            if whole && pattern[p] == '/' {
+                let after = pattern[p + 1..pattern.len()]
+                if glob(after, text[t..text.len()]) { return true }
+                for i in t..text.len() { if text[i] == '/' && glob(after, text[i + 1..text.len()]) { return true } }
+                return false
+            }
+            loop {
+                if glob(rest, text[t..text.len()]) { return true }
+                if t == text.len() || text[t] == '/' { return false }
+                t = t + 1
+            }
+        }
+        if t == text.len() { return false }
+        if b == '?' { if text[t] == '/' { return false } }
+        else if b == '[' && class_end(pattern, p) is .Some(end) {
+            if !in_class(pattern[p + 1..end], text[t]) { return false }
+            p = end
+        } else {
+            if b == '\\' && p + 1 < pattern.len() { p = p + 1 }
+            if pattern[p] != text[t] { return false }
+        }
+        p = p + 1
+        t = t + 1
+    }
+    t == text.len()
+}
+
+/// The place of the `]` that closes the `[` at `start`. A `]` that comes first is just a character.
+priv fn class_end(pattern: [u8], start: u64) -> Option<u64> {
+    let i = start + 1
+    if i < pattern.len() && (pattern[i] == '!' || pattern[i] == '^') { i = i + 1 }
+    i = i + 1
+    while i < pattern.len() {
+        if pattern[i] == ']' { return .Some(i) }
+        i = i + 1
+    }
+    .None
+}
+
+/// Whether `b` is one of the characters and ranges in `class`.
+priv fn in_class(class: [u8], b: u8) -> bool {
+    let negated = class[0] == '!' || class[0] == '^'
+    let i: u64 = if negated { 1 } else { 0 }
+    while i < class.len() {
+        if i + 2 < class.len() && class[i + 1] == '-' {
+            if b >= class[i] && b <= class[i + 2] { return !negated }
+            i = i + 3
+        } else {
+            if b == class[i] { return !negated }
+            i = i + 1
+        }
+    }
+    negated
+}

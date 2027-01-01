@@ -1,0 +1,96 @@
+namespace hemowind.cli
+
+/// The stylesheets that come with Hemowind, so that `@import "tailwindcss"` works without Node.
+priv fn built_in(id: str) -> Option<str> {
+    match id {
+        "tailwindcss" | "tailwindcss/index" | "tailwindcss/index.css" => .Some(TAILWIND.clone())
+        "tailwindcss/theme" | "tailwindcss/theme.css" => .Some(TAILWIND_THEME.clone())
+        "tailwindcss/preflight" | "tailwindcss/preflight.css" => .Some(TAILWIND_PREFLIGHT.clone())
+        "tailwindcss/utilities" | "tailwindcss/utilities.css" => .Some("@tailwind utilities;")
+        _ => .None
+    }
+}
+
+/// The file that an import refers to: a path that starts with `.` or `/`, or a file of a package
+/// in `node_modules`.
+priv fn find_import(id: str, folder: str) -> Option<str> needs { std.sys.Fs } {
+    if id.starts_with("/") || id.starts_with("./") || id.starts_with("../") || id == "." || id == ".." { return find_stylesheet(place(folder, id)) }
+    let parts = id.split("/")
+    let count: u64 = if id.starts_with("@") && parts.len() > 1 { 2 } else { 1 }
+    let name = std.text.join(parts.view_of()[0..count].to_vec(), "/")
+    let rest = std.text.join(parts.view_of()[count..parts.len()].to_vec(), "/")
+    let at = folder.clone()
+    loop {
+        let package = place(at, "node_modules/$name")
+        if hemowind.files.is_folder(package) && find_in_package(package, rest) is .Some(path) { return .Some(path.clone()) }
+        if at == "/" { return .None }
+        at = folder_of(at)
+    }
+}
+
+priv fn find_in_package(package: str, rest: str) -> Option<str> needs { std.sys.Fs } {
+    if read_package(package) is .Some(json) && json.get_view("exports") is .Some(exports) {
+        let .Some(target) = find_export(exports, if rest.is_empty() { "." } else { "./$rest" }) else { return .None }
+        let path = place(package, target)
+        return if is_file(path) { .Some(path) } else { .None }
+    }
+    find_stylesheet(if rest.is_empty() { package.clone() } else { place(package, rest) })
+}
+
+priv fn read_package(folder: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text: Option<Vec<u8>> = try std.sys.Fs.read(place(folder, "package.json"))
+    let .Some(text) = text else { return .None }
+    try std.json.decode_value_bytes(text, 100)
+}
+
+/// What the `exports` of a package say about `key`, such as `./theme.css`.
+priv fn find_export(exports: std.json.Value, key: str) -> Option<str> {
+    let has_paths = exports.is_object() && !object_keys(exports).filter { name => name.starts_with(".") }.is_empty()
+    if !has_paths { return if key == "." { find_style(exports) } else { .None } }
+    if exports.get_view(key) is .Some(found) { return find_style(found) }
+    for pattern in object_keys(exports) {
+        let star: Option<u64> = try pattern.find("*")
+        let .Some(star) = star else { continue }
+        let end = pattern[star + 1..pattern.len()].clone()
+        if key.len() < pattern.len() || !key.starts_with(pattern[0..star]) || !key.ends_with(end) { continue }
+        let middle = key[star..key.len() - end.len()].clone()
+        if exports.get_view(pattern) is .Some(found) && find_style(found) is .Some(target) { return .Some(target.replace("*", middle)) }
+    }
+    .None
+}
+
+priv fn object_keys(value: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = Vec.new()
+    if value is .Object { keys, .. } { for i in 0..keys.len() { names.push(keys.get(i).clone()) } }
+    names
+}
+
+/// Picks the path for stylesheets from a value of `exports`.
+priv fn find_style(value: std.json.Value) -> Option<str> {
+    if value.as_str() is .Some(path) { return .Some(path.clone()) }
+    if !value.is_object() { return .None }
+    for name in object_keys(value) {
+        if name != "style" && name != "default" { continue }
+        if value.get_view(name) is .Some(inner) && find_style(inner) is .Some(path) { return .Some(path.clone()) }
+    }
+    .None
+}
+
+/// The stylesheet at `path`, which can leave out its `.css` or be a folder.
+priv fn find_stylesheet(path: str) -> Option<str> needs { std.sys.Fs } {
+    if is_file(path) { return .Some(path.clone()) }
+    if is_file("$path.css") { return .Some("$path.css") }
+    if !hemowind.files.is_folder(path) { return .None }
+    if read_package(path) is .Some(json) && json.get_view("style") is .Some(style) && style.as_str() is .Some(name) {
+        for file in [place(path, name), "${place(path, name)}.css"] { if is_file(file) { return .Some(file.clone()) } }
+    }
+    let index = place(path, "index.css")
+    if is_file(index) { .Some(index) } else { .None }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let real: Option<str> = try std.sys.Fs.resolve(path)
+    let .Some(real) = real else { return false }
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(real)
+    stat is .Some(stat) && stat.kind == .File
+}

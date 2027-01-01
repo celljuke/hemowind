@@ -41,7 +41,7 @@ Each milestone ends with a score: how many test cases match the official compile
 - [x] **4. Utilities.** All built-in utilities match, from layout and spacing to masks and shadows. Of the 399 utility cases, 346 match, and the others need `@utility` or `@apply` from milestone 6. Score: 499 of 1,521.
 - [x] **5. Variants.** States, breakpoints, container queries, dark mode, `group`, `peer`, `has` and `not`. All built-in variants match. Of the 815 variant cases, 810 match, and the others need `@custom-variant` from milestone 6. Score: 1,316 of 1,521.
 - [x] **6. Custom CSS.** `@apply`, `@utility`, `@custom-variant`, `@variant`, `@source inline()` and the theme functions. All recorded cases match. Score: 1,521 of 1,521.
-- [ ] **7. File scanner and watch mode.** Respect `.gitignore` and `@source`. Done when three real open-source projects give the same CSS as the official compiler.
+- [x] **7. File scanner and watch mode.** Respect `.gitignore` and `@source`. Done when three real open-source projects give the same CSS as the official compiler. Checked with [shadcn-admin](https://github.com/satnaing/shadcn-admin/tree/bea1152), [Next.js SaaS Starter](https://github.com/nextjs/saas-starter/tree/6e33e58) and [Magic UI](https://github.com/magicuidesign/magicui/tree/d9bc8c7).
 - [ ] **8. Release 0.1.** Programs for macOS, Linux and Windows, measured size and speed, continuous integration. Done when a clean machine can install and build a page.
 
 ## Risks

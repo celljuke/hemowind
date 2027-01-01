@@ -1,0 +1,415 @@
+namespace hemowind
+
+/// Finds the pieces of `source` that could be classes or theme variables, the way Tailwind does.
+/// `extension` is that of the file, such as `html`. It picks the rules for templates such as Pug.
+/// Most of what this finds is not a class, and [[compile]] ignores that.
+pub fn scan(source: [u8], extension: str) -> Vec<str> {
+    let found: Set<str> = Set.new()
+    let text = prepare(source, extension)
+    let start: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text[i] != '\n' { continue }
+        if i > start { scan_line(text.view_of()[start..i], mut found) }
+        start = i + 1
+    }
+    found.items_view().to_vec()
+}
+
+/// Finds the variables that a stylesheet uses in `var()`. Its other text holds no classes.
+pub fn scan_css(source: [u8]) -> Vec<str> {
+    let found: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < source.len() {
+        let start = i
+        if read_css_variable(source, mut i) && start >= 4 && source[start - 4..start].starts_with("var(") { add_name(source[start..i + 1], mut found) }
+        i = i + 1
+    }
+    found.items_view().to_vec()
+}
+
+priv fn add_name(name: [u8], mut found: Set<str>) {
+    let text: Option<str> = try std.text.from_utf8_slice(name)
+    if text is .Some(valid) { let _ = found.insert(valid.clone()) }
+}
+
+/// A piece of a line. `end` is its last byte.
+@derive(Copy) priv struct Span { start: u64, end: u64 }
+
+/// Puts spans that start earlier first, and of those that start together the longest.
+priv fn by_start(a: Span, b: Span) -> std.Ordering {
+    if a.start < b.start || (a.start == b.start && a.end > b.end) { .Less }
+    else if a.start == b.start && a.end == b.end { .Equal }
+    else { .Greater }
+}
+
+priv fn scan_line(s: [u8], mut found: Set<str>) {
+    let i: u64 = 0
+    while i < s.len() {
+        let start = i
+        if read_css_variable(s, mut i) { add_name(s[start..i + 1], mut found) }
+        i = i + 1
+    }
+    let spans: Vec<Span> = Vec.new()
+    i = 0
+    while i < s.len() {
+        if is_blank(s[i]) {
+            i = i + 1
+            continue
+        }
+        let before = i
+        let end = s.len()
+        if read_candidate(s, mut i) is .Some(span) {
+            spans.push(span)
+            end = span.start
+        } else if i < end { end = i }
+        // What comes before the class can hold others, such as the one in `[prefix('flex')]`.
+        for open in before..end {
+            if s[open] != '[' { continue }
+            let inner = open + 1
+            while inner < end {
+                if read_candidate(s, mut inner) is .Some(span) { spans.push(span) }
+                inner = inner + 1
+            }
+        }
+        i = i + 1
+    }
+    if spans.len() > 1 { spans.sort_by(by_start) }
+    // Keep only the spans that are not inside another one.
+    let covered: u64 = 0
+    for span in spans {
+        if span.end + 1 <= covered { continue }
+        covered = span.end + 1
+        add_name(s[span.start..span.end + 1], mut found)
+    }
+}
+
+// Each `read` function below starts at `i` and returns whether what it looks for is there. Then
+// `i` is at its last byte. Otherwise `i` is where the search stopped, and the next one goes on
+// from there, so that place matters.
+
+/// The byte at `i`, or 0 past the end.
+@inline priv fn byte_at(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+@inline priv fn is_blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13 && b != 11) }
+
+@inline priv fn is_quote(b: u8) -> bool { b == '"' || b == '\'' || b == '`' }
+
+@inline priv fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+
+@inline priv fn is_letter(b: u8) -> bool { is_lower(b) || (b >= 'A' && b <= 'Z') }
+
+@inline priv fn is_number(b: u8) -> bool { b >= '0' && b <= '9' }
+
+@inline priv fn is_word(b: u8) -> bool { is_letter(b) || is_number(b) }
+
+@inline priv fn starts_class(before: u8) -> bool { before == 0 || is_blank(before) || is_quote(before) || before == '.' || before == '}' || before == '>' }
+
+@inline priv fn ends_class(after: u8) -> bool {
+    after == 0 || is_blank(after) || is_quote(after) || after == ']' || after == '{' || after == '=' || after == '\\' || after == '<'
+}
+
+/// The brackets that are open, as the ones that close them.
+priv struct Open { stack: Vec<u8> = Vec.new() }
+
+/// Opens or closes the bracket `b`. Returns false when it does not fit, or for more than 32.
+fn Open.change(mut open: Open, b: u8) -> bool {
+    if b == '(' || b == '[' || b == '{' || b == '<' {
+        if open.stack.len() >= 32 { return false }
+        open.stack.push(if b == '(' { ')' } else if b == '[' { ']' } else if b == '{' { '}' } else { '>' })
+        return true
+    }
+    let last: Option<u8> = try open.stack.pop()
+    last is .Some(close) && close == b
+}
+
+@inline priv fn is_open(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
+
+@inline priv fn is_close(b: u8) -> bool { b == ')' || b == ']' || b == '}' }
+
+/// A string without spaces.
+priv fn read_string(s: [u8], mut i: u64) -> bool {
+    let quote = byte_at(s, i)
+    i = i + 1
+    while i < s.len() {
+        let b = s[i]
+        if b == '\\' {
+            if is_blank(byte_at(s, i + 1)) { return false }
+            i = i + 1
+        } else if b == quote { return true }
+        else if is_blank(b) { return false }
+        i = i + 1
+    }
+    false
+}
+
+/// A name such as `--color-red`.
+priv fn read_css_variable(s: [u8], mut i: u64) -> bool {
+    if byte_at(s, i) != '-' || byte_at(s, i + 1) != '-' { return false }
+    let start = i
+    i = i + 2
+    while i < s.len() {
+        let next = byte_at(s, i + 1)
+        if is_variable_byte(s[i]) {
+            if !is_variable_byte(next) && next != '\\' { return i - start >= 2 }
+            i = i + 1
+        } else if s[i] == '\\' {
+            if is_blank(next) || next == 0 { return false }
+            i = i + 2
+        } else { return false }
+    }
+    false
+}
+
+@inline priv fn is_variable_byte(b: u8) -> bool { is_word(b) || b == '-' || b == '_' || b >= 128 }
+
+/// An end of a class such as `/50`, `/[20%]` or `/(--x)`.
+priv fn read_modifier(s: [u8], mut i: u64) -> bool {
+    i = i + 1
+    let first = byte_at(s, i)
+    if first == '[' { return read_brackets(s, mut i) }
+    if first == '(' { return read_variable(s, mut i) }
+    if !is_word(first) { return false }
+    while is_modifier_byte(byte_at(s, i + 1)) { i = i + 1 }
+    true
+}
+
+@inline priv fn is_modifier_byte(b: u8) -> bool { is_word(b) || b == '-' || b == '_' || b == '.' }
+
+/// A value such as `[#0088cc]`.
+priv fn read_brackets(s: [u8], mut i: u64) -> bool {
+    if byte_at(s, i) != '[' { return false }
+    let start = i
+    let open = Open {}
+    i = i + 1
+    while i < s.len() {
+        let b = s[i]
+        let next = byte_at(s, i + 1)
+        if b == '\\' {
+            i = i + 2
+            if is_blank(next) { return false }
+            continue
+        }
+        if is_open(b) || (is_close(b) && !open.stack.is_empty()) {
+            if !open.change(b) { return false }
+        } else if b == ']' && i > start + 1 { return true }
+        else if is_quote(b) { if !read_string(s, mut i) { return false } }
+        else if is_blank(b) || (b == '$' && next == '{') { return false }
+        i = i + 1
+    }
+    false
+}
+
+/// A value such as `(--my-color)`, `(length:--x)` or `(--x,1px)`.
+priv fn read_variable(s: [u8], mut i: u64) -> bool {
+    let first = byte_at(s, i + 1)
+    if byte_at(s, i) != '(' || (first != '-' && !is_lower(first)) { return false }
+    i = i + 1
+    if first != '-' {
+        while is_lower(byte_at(s, i)) || byte_at(s, i) == '-' { i = i + 1 }
+        if byte_at(s, i) != ':' || byte_at(s, i + 1) != '-' { return false }
+        i = i + 1
+    }
+    if !read_css_variable(s, mut i) { return false }
+    i = i + 1
+    if byte_at(s, i) != ',' { return byte_at(s, i) == ')' }
+    i = i + 1
+    let open = Open {}
+    while i < s.len() {
+        let b = s[i]
+        let next = byte_at(s, i + 1)
+        if b == '\\' {
+            if is_blank(next) { return false }
+            i = i + 2
+            continue
+        }
+        if is_open(b) || (is_close(b) && !open.stack.is_empty()) {
+            if !open.change(b) { return false }
+        } else if b == ')' { return true }
+        else if is_quote(b) { if !read_string(s, mut i) { return false } }
+        else if is_blank(b) || (b == '$' && next == '{') || (b == ':' && open.stack.is_empty()) { return false }
+        i = i + 1
+    }
+    false
+}
+
+/// A utility without its modifier, such as `flex`, `-mx-2.5`, `from-15%` or `bg-[red]`.
+priv fn read_named_utility(s: [u8], mut i: u64) -> bool {
+    let first = byte_at(s, i)
+    let second = byte_at(s, i + 1)
+    if is_lower(first) {
+        if is_blank(second) || is_quote(second) || second == 0 { return true }
+    } else if first != '@' && (first != '-' || !is_lower(second)) { return false }
+    i = i + 1
+    while i < s.len() {
+        let b = s[i]
+        let next = byte_at(s, i + 1)
+        let ends = ends_class(next) || next == ':' || next == '/' || next == '!'
+        if is_letter(b) { if ends { return true } }
+        else if b == '-' {
+            if next == '[' || next == '(' {
+                i = i + 1
+                return if next == '[' { read_brackets(s, mut i) } else { read_variable(s, mut i) }
+            }
+            if !is_word(next) && next != '-' { return false }
+        } else if b == '_' {
+            if !is_word(next) && next != '_' { return ends }
+        } else if b == '.' {
+            if !is_number(s[i - 1]) || !is_number(next) { return false }
+        } else if is_number(b) {
+            let before = s[i - 1]
+            if !is_word(before) && before != '-' && before != '_' && before != '.' { return false }
+            if !is_word(next) && next != '-' && next != '_' && next != '.' && next != '%' { return true }
+        } else { return b == '%' && is_number(s[i - 1]) }
+        i = i + 1
+    }
+    false
+}
+
+/// A utility such as `[color:red]`.
+priv fn read_property(s: [u8], mut i: u64) -> bool {
+    let start = i
+    i = i + 1
+    loop {
+        let b = byte_at(s, i)
+        if b == '-' && byte_at(s, i + 1) == '-' {
+            if !read_css_variable(s, mut i) || byte_at(s, i + 1) != ':' { return false }
+            i = i + 1
+            break
+        }
+        if b == ':' && i > start + 1 { break }
+        if b != '-' && !is_lower(b) { return false }
+        i = i + 1
+    }
+    i = i + 1
+    if byte_at(s, i) == '/' { return false }
+    let open = Open {}
+    while i < s.len() {
+        let b = s[i]
+        let next = byte_at(s, i + 1)
+        if b == '\\' {
+            if is_blank(next) { return false }
+            i = i + 2
+            continue
+        }
+        if is_open(b) || (is_close(b) && !open.stack.is_empty()) {
+            if !open.change(b) { return false }
+        } else if b == ']' { return true }
+        else if is_quote(b) {
+            if !read_string(s, mut i) { return false }
+            // Tailwind reads what follows a string as a new value.
+            if byte_at(s, i + 1) == '/' {
+                i = i + 1
+                return false
+            }
+        }
+        else if is_blank(b) || (b == '$' && next == '{') || (open.stack.is_empty() && (b == ':' || b == '!')) { return false }
+        i = i + 1
+    }
+    false
+}
+
+/// A utility with its modifier and `!`.
+priv fn read_utility(s: [u8], mut i: u64) -> bool {
+    let important = byte_at(s, i) == '!'
+    if important { i = i + 1 }
+    if !(if byte_at(s, i) == '[' { read_property(s, mut i) } else { read_named_utility(s, mut i) }) { return false }
+    if byte_at(s, i + 1) == '/' {
+        i = i + 1
+        if !read_modifier(s, mut i) || byte_at(s, i + 1) == '/' { return false }
+    }
+    if byte_at(s, i + 1) != '!' { return true }
+    i = i + 1
+    !important
+}
+
+/// A variant such as `hover:`, `group-[.x]/name:` or `[&_p]:`, with its `:`.
+priv fn read_variant_name(s: [u8], mut i: u64) -> bool {
+    let first = byte_at(s, i)
+    if first == '[' {
+        if !read_brackets(s, mut i) || byte_at(s, i + 1) != ':' { return false }
+        i = i + 1
+        return true
+    }
+    if !is_lower(first) && !is_number(first) && first != '*' && first != '@' { return false }
+    i = i + 1
+    while i < s.len() {
+        let b = s[i]
+        let next = byte_at(s, i + 1)
+        if b == ':' { return true }
+        if b == '[' || (b == '-' && (next == '[' || next == '(')) {
+            if b == '-' { i = i + 1 }
+            if !(if s[i] == '[' { read_brackets(s, mut i) } else { read_variable(s, mut i) }) { return false }
+            if byte_at(s, i + 1) == '/' {
+                i = i + 1
+                if !read_modifier(s, mut i) { return false }
+            }
+            if byte_at(s, i + 1) != ':' { return false }
+            i = i + 1
+            return true
+        }
+        if b == '/' {
+            if !read_modifier(s, mut i) || byte_at(s, i + 1) != ':' { return false }
+            i = i + 1
+            return true
+        }
+        if b == '-' || b == '_' { if !is_word(next) && next != '-' && next != '_' { return false } }
+        else if b == '.' { if !is_number(s[i - 1]) || !is_number(next) { return false } }
+        else if !is_word(b) && b != '*' { return false }
+        i = i + 1
+    }
+    false
+}
+
+/// The next class at or after `i`, with its variants. `i` ends right after it.
+priv fn read_candidate(s: [u8], mut i: u64) -> Option<Span> {
+    let start: u64 = 0
+    // Where the last variant ends. It is there only after one.
+    let colon: Option<u64> = .None
+    while i < s.len() {
+        let b = s[i]
+        if is_blank(b) || b == ':' || is_quote(b) {
+            colon = .None
+            i = i + 1
+            continue
+        }
+        if b == '<' || (b >= 'A' && b <= 'Z') {
+            // A tag name or a type, so there is no class before the next space or quote.
+            colon = .None
+            let end = i
+            while end < s.len() && !starts_class(s[end]) { end = end + 1 }
+            if end == s.len() { return .None }
+            i = end + 1
+            continue
+        }
+        let after_variant = i
+        let after_utility = i
+        let has_variant = read_variant_name(s, mut after_variant)
+        let has_utility = read_utility(s, mut after_utility)
+        if !has_variant && !has_utility {
+            colon = .None
+            i = std.num.max(i, std.num.max(after_variant, after_utility))
+            if i > s.len() { i = s.len() }
+            i = i + 1
+            continue
+        }
+        if !has_variant {
+            let span = Span { start: if colon.is_some() { start } else { i }, end: after_utility }
+            i = after_utility + 1
+            let before = if span.start == 0 { 0 } else { s[span.start - 1] }
+            if !starts_class(before) || !ends_class(byte_at(s, span.end + 1)) { return .None }
+            return .Some(span)
+        }
+        if colon.is_none() {
+            // `flex: ` is a key in an object, not a variant.
+            if has_utility && (byte_at(s, after_utility + 2) == 0 || is_blank(byte_at(s, after_utility + 2))) {
+                let span = Span { start: i, end: after_utility }
+                i = std.num.min(after_utility + 2, s.len())
+                return .Some(span)
+            }
+            start = i
+        }
+        colon = .Some(after_variant)
+        i = after_variant + 1
+    }
+    .None
+}

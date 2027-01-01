@@ -1,1 +1,1 @@
-Workspace { members: ["core", "cabi", "cli", "checks"], toolchain: "0.0.30" }
+Workspace { members: ["core", "files", "cabi", "cli", "checks"], toolchain: "0.0.30" }

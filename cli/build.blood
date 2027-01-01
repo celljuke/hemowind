@@ -1,0 +1,183 @@
+namespace hemowind.cli
+
+/// The time and size of a file, to see whether it changed.
+@derive(Copy, Eq) priv struct Stamp { time: i64, size: u64 }
+
+/// The names found in a file.
+priv struct Scanned { stamp: Stamp, names: Vec<str> }
+
+priv struct Build {
+    options: Options,
+    scanned: Map<str, Scanned> = Map.new(),
+    /// The stylesheets of the last build.
+    sheets: Map<str, Stamp> = Map.new(),
+    /// Where the last build looked for files.
+    sources: Vec<hemowind.Source> = Vec.new(),
+    /// What the last build wrote.
+    css: Option<str> = .None,
+}
+
+fn Build.run(mut build: Build) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    if !build.options.watch {
+        let timer = std.time.Timer.start()
+        build.compile()?
+        build.report(timer)
+        return
+    }
+    let first = true
+    while true {
+        let timer = std.time.Timer.start()
+        if first || build.has_changed() {
+            // An error must not end the watch, because the next change can fix it.
+            let error = try {
+                build.compile()?
+                ""
+            } catch {
+                Problem { message } => message
+                std.sys.IoError { .. } => "Could not write ${build.options.output}."
+            }
+            if error.is_empty() { build.report(timer) }
+            else {
+                std.sys.Stdio.eprintln("hemowind: $error")
+                // Without this, the files that changed would still look new.
+                let _ = build.scan()
+            }
+        }
+        first = false
+        std.time.sleep(std.time.millis(build.options.interval))
+    }
+}
+
+fn Build.report(build: Build, timer: std.time.Timer) needs { std.sys.Stdio, std.sys.Clock } {
+    if !build.options.silent { std.sys.Stdio.eprintln("Done in ${timer.elapsed_ms()} ms") }
+}
+
+/// Whether a stylesheet or a file with classes is new, different or gone.
+fn Build.has_changed(build: Build) -> bool needs { std.sys.Fs } {
+    for path in build.sheets.keys_view() { if build.sheets.lookup(path) != .Some(stamp_of(path)) { return true } }
+    let files = hemowind.files.find_files(build.sources.view_of(), build.options.folder)
+    if files.len() != build.scanned.len() { return true }
+    for path in files {
+        let .Some(known) = build.scanned.get_view(path) else { return true }
+        if known.stamp != stamp_of(path) { return true }
+    }
+    false
+}
+
+/// Builds the CSS and writes it.
+fn Build.compile(mut build: Build) needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let path = build.options.input.clone()
+    build.sheets = Map.new()
+    let input = hemowind.Input { css: "@import \"tailwindcss\";", candidates: Vec.new(), base: build.options.folder.clone() }
+    if path == "-" { input.css = (try { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? } catch { _ => { fail Problem { message: "Could not read standard input as text." } } }) }
+    else if !path.is_empty() {
+        input.css = build.read_sheet(path)?
+        input.base = folder_of(path)
+    }
+    let wanted = build.load_imports(mut input)?
+    build.sources = Vec.new()
+    match wanted.root {
+        .None => { }
+        .Default => build.sources.push(hemowind.Source { base: build.options.folder.clone(), pattern: "**/*" })
+        .Folder(root) => {
+            if !root_exists(root) { fail Problem { message: "The `source(${root.pattern})` does not exist or is not a directory." } }
+            build.sources.push(root.clone())
+        }
+    }
+    for source in wanted.list { build.sources.push(source.clone()) }
+    if !path.is_empty() && path != "-" { build.sources.push(hemowind.Source { base: folder_of(path), pattern: name_of(path) }) }
+    // Variables that only the last output uses must not stay in the next one.
+    if !build.options.output.is_empty() { build.sources.push(hemowind.Source { base: folder_of(build.options.output), pattern: name_of(build.options.output), negated: true }) }
+    input.candidates = build.scan()
+    let css = try { hemowind.compile(input)? } catch {
+        hemowind.Invalid { message } => { fail Problem { message: move message } }
+        hemowind.Missing { .. } => { fail Problem { message: "An import is missing." } }
+    }
+    if build.options.output.is_empty() {
+        std.sys.Stdio.write_out(css)?
+        return
+    }
+    if build.css is .Some(last) && last == css { return }
+    write(build.options.output, css)?
+    build.css = .Some(css)
+}
+
+/// Finds the names in all files. Reads only those that changed since the last time.
+fn Build.scan(mut build: Build) -> Vec<str> needs { std.sys.Fs } {
+    let last = std.mem.take(mut build.scanned)
+    let names: Set<str> = Set.new()
+    for path in hemowind.files.find_files(build.sources.view_of(), build.options.folder) {
+        let stamp = stamp_of(path)
+        let known = last.remove(path)
+        let scanned = if known is .Some(file) && file.stamp == stamp { file.clone() } else { Scanned { stamp, names: scan_file(path) } }
+        for name in scanned.names { let _ = names.insert(name.clone()) }
+        build.scanned.insert(path.clone(), move scanned)
+    }
+    let all = names.items_view().to_vec()
+    all.sort()
+    all
+}
+
+priv fn scan_file(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let text: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(text) = text else { return Vec.new() }
+    let extension = hemowind.files.extension_of(path) ?? ""
+    if extension == "css" { hemowind.scan_css(text) } else { hemowind.scan(text, extension) }
+}
+
+/// Loads the stylesheets that `input` imports, and returns where it wants to look for classes.
+fn Build.load_imports(mut build: Build, mut input: hemowind.Input) -> hemowind.Sources needs { std.sys.Fs } fails { Problem } {
+    loop {
+        let imports = try { return hemowind.find_sources(input)? } catch {
+            hemowind.Missing { imports } => imports
+            hemowind.Invalid { message } => { fail Problem { message: move message } }
+        }
+        for import in imports {
+            let sheet = hemowind.Sheet { id: import.id.clone(), from: import.from.clone(), base: import.from.clone(), css: "" }
+            if built_in(import.id) is .Some(css) { sheet.css = css.clone() }
+            else {
+                let .Some(path) = find_import(import.id, import.from) else { fail Problem { message: "Could not find the import `${import.id}` of a stylesheet in ${import.from}." } }
+                sheet.css = build.read_sheet(path)?
+                sheet.base = folder_of(path)
+            }
+            input.sheets.push(move sheet)
+        }
+    }
+}
+
+fn Build.read_sheet(mut build: Build, path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    build.sheets.insert(path.clone(), stamp_of(path))
+    try { std.sys.Fs.read_text(path)? } catch { _ => { fail Problem { message: "Could not read $path as text." } } }
+}
+
+/// The stamp of the file at `path`, or of what a link there points to. A missing file has an empty one.
+priv fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    if stat is .Some(link) && link.kind == .Symlink {
+        let target: Option<str> = try std.sys.Fs.resolve(path)
+        stat = if target is .Some(target) { try std.sys.Fs.stat(target) } else { .None }
+    }
+    if stat is .Some(stat) { Stamp { time: stat.modified.ns, size: stat.len } } else { Stamp { time: 0, size: 0 } }
+}
+
+/// Whether the folder in `source(…)` is there. Looks only at the part before a `*` or `{`.
+priv fn root_exists(root: hemowind.Source) -> bool needs { std.sys.Fs } {
+    let path = root.base.clone()
+    for part in root.pattern.split("/") {
+        if part.contains("*") || part.contains("{") { break }
+        path = if path == root.base && root.pattern.starts_with("/") && part.is_empty() { "/" } else { std.path.join(path, part) }
+    }
+    hemowind.files.is_folder(path)
+}
+
+priv fn name_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn write(path: str, css: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder_of(path))?
+    let file = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, css)?
+}
