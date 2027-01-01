@@ -8,7 +8,7 @@ Projects that use Tailwind without a JavaScript build: Django, Rails, Laravel, G
 
 ## What the prototype showed
 
-The prototype handles `block`, `flex`, `hidden`, `p-1`, `p-4` and `hover:`. On one sample, its command line and WebAssembly output both match Tailwind CSS 4.3.5 exactly, after the theme variables.
+The first prototype handled `block`, `flex`, `hidden`, `p-1`, `p-4` and `hover:`. On one sample, its command line and WebAssembly output both matched Tailwind CSS 4.3.5 exactly, after the theme variables.
 
 - The WebAssembly module imports nothing, so it cannot reach files or the network.
 - Sizes are 135 KB native and 27 KB WebAssembly. Both will grow a lot: the official compiler and scanner are about 38,000 lines.
@@ -35,7 +35,7 @@ Steps 2 to 5 live in `core/`, which has no system access. Only `cli/` reads and 
 Each milestone ends with a score: how many test cases match the official compiler exactly.
 
 - [x] **0. Prove the path.** Native and WebAssembly builds match the official output for a few classes.
-- [ ] **1. Comparison suite.** Collect classes and CSS inputs from Tailwind's MIT-licensed tests and record the official output. Done when one command prints the score.
+- [x] **1. Comparison suite.** 2,003 cases recorded from Tailwind's MIT-licensed tests. `npm run score` prints the score. Starting point: 8 of the 1,514 cases that expect CSS.
 - [ ] **2. CSS reader and theme.** Parse CSS, resolve imports, and support `@theme`. Done when the default theme prints identically.
 - [ ] **3. Class parser and sorting.** Done when every class in the official parser tests is accepted or rejected the same way.
 - [ ] **4. Utilities.** Layout and spacing first, then colors and type, then borders, effects, transforms and animation. Done when all utility cases match.

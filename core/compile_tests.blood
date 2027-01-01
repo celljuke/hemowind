@@ -1,9 +1,14 @@
 namespace hemowind
 
 test "renders each known class once" {
-    assert compile("<div class=\"flex flex nope\">") == ".flex {\n  display: flex;\n}\n"
+    assert compile("@tailwind utilities;", ["flex", "flex", "nope"]) == ".flex {\n  display: flex;\n}\n"
 }
 
-test "ignores text with no known classes" {
-    assert compile("<p>hello</p>") == ""
+test "renders nothing for unknown classes" {
+    assert compile("@tailwind utilities;", ["nope"]) == ""
+}
+
+test "scans class names out of HTML" {
+    let found = scan("<a class=\"flex hover:block\">")
+    assert found.view_of() == ["a", "class", "flex", "hover:block"]
 }
