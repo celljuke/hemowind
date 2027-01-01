@@ -14,6 +14,8 @@
 
 It is made for Django, Rails, Laravel, Go, plain HTML, and any other project that wants Tailwind but not a `node_modules` folder.
 
+**[Try it in your browser](https://hemowind.vercel.app)**, or read [the docs](https://hemowind.vercel.app/#docs).
+
 ## Get it
 
 On macOS and Linux:
