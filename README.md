@@ -2,7 +2,7 @@
 
 A compiler for Tailwind CSS v4 classes, written in [Blood](https://blood-lang.org). One small program, no Node.
 
-**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It reads every kind of class name and sorts the CSS in Tailwind's order. It knows all utilities that Tailwind has built in, such as `m-4`, `text-sm/6`, `bg-red-500/50` and `shadow-lg`. Of the variants, only `hover:` and arbitrary ones such as `[&_p]:flex` work. It ignores classes that it does not know. Do not use it yet. See [PLAN.md](PLAN.md).
+**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It reads every kind of class name and sorts the CSS in Tailwind's order. It knows all utilities that Tailwind has built in, such as `m-4`, `text-sm/6`, `bg-red-500/50` and `shadow-lg`. It also knows all built-in variants, such as `hover:`, `md:`, `dark:`, `@sm:`, `group-hover:` and `not-disabled:`. `@apply`, `@utility` and `@custom-variant` do not work yet. It ignores classes that it does not know. Do not use it yet. See [PLAN.md](PLAN.md).
 
 ```sh
 echo '<div class="flex hover:block">' | ./build/hemowind
