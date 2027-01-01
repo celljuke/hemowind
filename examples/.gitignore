@@ -1,6 +1,6 @@
 dist/
-static/
-app/assets/builds/
+/*/static/
+rails/app/assets/builds/
 Gemfile.lock
 log/
 tmp/
