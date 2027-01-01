@@ -1,0 +1,229 @@
+namespace hemowind
+
+/// Whether `name` can follow `@utility`. One that ends in `-*` takes a value.
+priv fn is_utility_name(name: str) -> bool {
+    let takes_value = name.ends_with("-*")
+    let text = if takes_value { name[0..name.len() - 2].clone() } else { name.clone() }
+    let i: u64 = if at(text, 0) == '-' { 1 } else { 0 }
+    if at(text, i) < 'a' || at(text, i) > 'z' { return false }
+    while is_name_byte(at(text, i)) { i = i + 1 }
+    if takes_value { return i == text.len() }
+    if i == text.len() { return !text.ends_with("-") }
+    // What follows can look like a value, such as `1.5`, `50%` or `xs/8`.
+    let slashes: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' { if i != text.len() - 1 || !is_digit(text.byte(i - 1)) { return false } }
+        else if b == '/' {
+            slashes = slashes + 1
+            if i == text.len() - 1 || slashes > 1 { return false }
+        }
+        else if b == '.' { if !is_digit(text.byte(i - 1)) || !is_digit(at(text, i + 1)) { return false } }
+        else if !is_name_byte(b) { return false }
+        i = i + 1
+    }
+    true
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    let lower = std.text.ascii_lower(b)
+    (lower >= 'a' && lower <= 'z') || is_digit(b) || b == '-' || b == '_'
+}
+
+/// Says why an `@utility` cannot be used, or returns its name.
+priv fn utility_name(params: str) -> str fails { Invalid } {
+    let name = unescape(params)
+    if is_utility_name(name) { return name }
+    let reason = if params.ends_with("-*") || !params.contains("*") { "Utilities should be alphanumeric and start with a lowercase letter." }
+        else if params.ends_with("*") { "A functional utility must end in `-*`." }
+        else { "The dynamic portion marked by `-*` must appear once at the end." }
+    fail Invalid { message: "`@utility $params` defines an invalid utility name. $reason" }
+}
+
+/// Adds the utility that `@utility` defines in the node `id`.
+fn Design.add_utility(mut design: Design, mut tree: Tree, id: u64) fails { Invalid } {
+    let name = utility_name(tree.all[id].value)?
+    if name.ends_with("-*") {
+        tidy_values(mut tree, id)
+        design.registry.functionals.insert(name[0..name.len() - 2].clone())
+    } else { design.registry.statics.insert(name.clone()) }
+    let all = design.utilities.lookup(name).unwrap_or(Vec.new())
+    all.push(id)
+    design.utilities.insert(name, all)
+}
+
+/// Writes what is inside `--value()` and `--modifier()` under `id` in one way: `--text --line-height`
+/// becomes `--text-*--line-height`.
+priv fn tidy_values(mut tree: Tree, id: u64) {
+    for child in tree.all[id].nodes.clone() {
+        let value = tree.all[child].value.clone()
+        if tree.all[child].kind == .Declaration && (value.contains("--value(") || value.contains("--modifier(")) { tree.all[child].value = print_value(tidy_functions(parse_value(value)).view_of()) }
+        tidy_values(mut tree, child)
+    }
+}
+
+priv fn tidy_functions(move values: Vec<Value>) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    for value in move values {
+        match move value {
+            .Function { name, args } => {
+                if name == "--value" || name == "--modifier" {
+                    let parts = segment(print_value(args.view_of()), ',').map { part => tidy_argument(part.trim()) }
+                    args = parse_value(std.text.join(parts, ","))
+                }
+                out.push(.Function { name: move name, args: tidy_functions(move args) })
+            }
+            other => out.push(move other)
+        }
+    }
+    out
+}
+
+priv fn tidy_argument(argument: str) -> str {
+    if argument.starts_with("--default(") { return argument.clone() }
+    let text = join_names(argument.replace("\\*", "*"))
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() { if !is_space(text.byte(i)) && text.byte(i) != '\r' { out.push_byte(text.byte(i)) } }
+    let tidy = (move out).into_str_lossy()
+    while tidy.contains("-*-*") { tidy = tidy.replace("-*-*", "-*") }
+    if tidy.starts_with("--") && !tidy.contains("(") && !tidy.contains("-*") { "$tidy-*" } else { tidy }
+}
+
+/// Turns `--a --b` into `--a-*--b`.
+priv fn join_names(text: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    while find(text, "--", done) is .Some(start) {
+        let space = start + 2
+        while space < text.len() && !(is_space(text.byte(space)) && text[space + 1..text.len()].starts_with("--")) { space = space + 1 }
+        if space >= text.len() { break }
+        out.push(text[done..space])
+        out.push("-*--")
+        done = space + 3
+    }
+    out.push(text[done..text.len()])
+    out
+}
+
+/// What [[resolve_declarations]] found.
+priv struct Resolved {
+    value: Option<Argument>,
+    modifier: Option<Argument>,
+    /// Whether any `--value()` was there, and whether any had a result.
+    has_value: bool = false,
+    value_fits: bool = false,
+    has_modifier: bool = false,
+    modifier_fits: bool = false,
+    /// Whether a `--value(ratio)` used the modifier as a part of the value.
+    ratio: bool = false,
+    /// The declarations that used a value other than a ratio.
+    plain: Set<u64> = Set.new(),
+}
+
+/// Makes the nodes of a custom utility. Returns nothing when `value` or `modifier` does not fit it.
+fn Design.custom_nodes(design: Design, mut tree: Tree, theme: Theme, id: u64, value: Option<Argument>, modifier: Option<Argument>) -> Option<Vec<u64>> {
+    let made = tree.duplicate(id)
+    if !tree.all[id].value.ends_with("-*") { return .Some(tree.all[made].nodes.clone()) }
+    let state = Resolved { value: value.clone(), modifier: modifier.clone() }
+    resolve_declarations(mut tree, theme, made, mut state)
+    if !state.value_fits || (state.has_modifier && !state.modifier_fits && modifier.is_some()) { return .None }
+    if state.ratio == state.modifier_fits && (state.ratio || modifier.is_some()) { return .None }
+    if state.ratio { remove_nodes(mut tree, made, state.plain) }
+    .Some(tree.all[made].nodes.clone())
+}
+
+priv fn remove_nodes(mut tree: Tree, id: u64, removed: Set<u64>) {
+    tree.all[id].nodes = tree.all[id].nodes.filter { child => !removed.contains(child) }
+    for child in tree.all[id].nodes.clone() { remove_nodes(mut tree, child, removed) }
+}
+
+/// Resolves `--value()` and `--modifier()` in the declarations under `id`, and removes those where
+/// one has no result.
+priv fn resolve_declarations(mut tree: Tree, theme: Theme, id: u64, mut state: Resolved) {
+    let kept: Vec<u64> = Vec.new()
+    for child in tree.all[id].nodes.clone() {
+        if tree.all[child].kind == .Declaration && !tree.all[child].value.is_empty() {
+            let .Some(values) = resolve_values(parse_value(tree.all[child].value), theme, child, mut state) else { continue }
+            tree.all[child].value = print_value(values.view_of())
+        } else { resolve_declarations(mut tree, theme, child, mut state) }
+        kept.push(child)
+    }
+    tree.all[id].nodes = move kept
+}
+
+priv fn resolve_values(move values: Vec<Value>, theme: Theme, declaration: u64, mut state: Resolved) -> Option<Vec<Value>> {
+    let out: Vec<Value> = Vec.new()
+    for value in move values {
+        match move value {
+            .Function { name, args } => {
+                if name == "--value" {
+                    state.has_value = true
+                    let .Some((text, ratio)) = resolve_value(theme, state.value, args, false) else { return .None }
+                    state.value_fits = true
+                    if ratio { state.ratio = true } else { state.plain.insert(declaration) }
+                    out.append_move(parse_value(text))
+                } else if name == "--modifier" {
+                    state.has_modifier = true
+                    let .Some((text, _)) = resolve_value(theme, state.modifier, args, true) else { return .None }
+                    state.modifier_fits = true
+                    out.append_move(parse_value(text))
+                } else {
+                    let .Some(inner) = resolve_values(move args, theme, declaration, mut state) else { return .None }
+                    out.push(.Function { name: move name, args: move inner })
+                }
+            }
+            other => out.push(move other)
+        }
+    }
+    .Some(out)
+}
+
+/// The first of `options` that accepts `value`, as CSS, and whether it is a ratio.
+priv fn resolve_value(theme: Theme, value: Option<Argument>, options: Vec<Value>, is_modifier: bool) -> Option<(str, bool)> {
+    let .Some(argument) = value else {
+        for option in options { if option is .Function { name, args } && name == "--default" { return .Some((print_value(args.view_of()), false)) } }
+        return .None
+    }
+    for option in options {
+        let .Word(word) = option else { continue }
+        if argument.arbitrary {
+            if !word.starts_with("[") || !word.ends_with("]") { continue }
+            let wanted = word[1..word.len() - 1].clone()
+            let fits = wanted == "*" || (if argument.data_type is .Some(given) { given == wanted } else { !infer_type(argument.text, wanted).is_empty() })
+            if fits { return .Some((argument.text.clone(), false)) }
+        } else if is_quoted(word) && word.len() > 1 && word[1..word.len() - 1] == argument.text { return .Some((argument.text.clone(), false)) }
+        else if word.starts_with("--") {
+            if theme_option(theme, argument.text, word) is .Some(text) && !text.is_empty() { return .Some((text, false)) }
+        }
+        else if bare_value(argument, word, is_modifier) is .Some(text) { return .Some((text, word == "ratio")) }
+    }
+    .None
+}
+
+/// The theme variable for `name` in `--text-*`, or next to it, in `--text-*--line-height`.
+priv fn theme_option(theme: Theme, name: str, option: str) -> Option<str> {
+    if option.ends_with("-*") { return theme.lookup(name, option[0..option.len() - 2].clone()) }
+    let parts = option.split("-*")
+    if parts.len() < 2 { return .None }
+    let .Some(key) = theme.find(name, parts[0].clone()) else { return .None }
+    theme.resolve("$key${parts[parts.len() - 1]}", false)
+}
+
+/// The value without brackets, when it is of the type `kind`.
+priv fn bare_value(argument: Argument, kind: str, is_modifier: bool) -> Option<str> {
+    let text = argument.text.clone()
+    if kind == "ratio" && !is_modifier {
+        let .Some(fraction) = argument.fraction else { return .None }
+        text = fraction.clone()
+    }
+    match kind {
+        "integer" => if is_whole(text) { .Some(text) } else { .None }
+        "number" => if is_quarter_step(text) { .Some(text) } else { .None }
+        "percentage" => if text.ends_with("%") && is_whole(text[0..text.len() - 1]) { .Some(text) } else { .None }
+        "ratio" => {
+            let parts = segment(text, '/')
+            if parts.len() == 2 && is_whole(parts[0]) && is_whole(parts[1]) { .Some("${parts[0]} / ${parts[1]}") } else { .None }
+        }
+        _ => .None
+    }
+}

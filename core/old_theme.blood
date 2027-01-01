@@ -1,0 +1,197 @@
+namespace hemowind
+
+/// What a path such as `colors.red` leads to.
+priv enum OldValue {
+    None,
+    /// A list starts with a zero byte. An opacity does nothing to it.
+    Text { text: str, is_default: bool },
+    /// A group, with the value that it has of its own.
+    Group(Option<str>),
+}
+
+/// Resolves the paths that Tailwind v3 used, such as `colors.red.500 / 50%`. Values in `@theme` win over
+/// those of the v3 theme, except when they are defaults.
+fn Theme.old_value(theme: Theme, path: str) -> Option<str> {
+    let name = path.clone()
+    let alpha = ""
+    let slash: Option<u64> = try std.text.rfind(path, "/")
+    if slash is .Some(i) {
+        alpha = path[i + 1..path.len()].trim().clone()
+        name = path[0..i].trim().clone()
+    }
+    let keys = split_path(name)
+    if keys.is_empty() { return .None }
+    let old = theme.old_config(keys)
+    // Like lists, values that stand for a whole group get no opacity.
+    let grouped = false
+    let found: Option<str> = match theme.old_variable(keys) {
+        .Text { text, is_default } => if !is_default { .Some(text.clone()) } else {
+            match old {
+                .Text { text: other, .. } => .Some(other.clone())
+                .Group(own) => {
+                    grouped = true
+                    own.clone()
+                }
+                .None => .Some(text.clone())
+            }
+        }
+        .Group(own) => match old {
+            .Group(other) => {
+                grouped = true
+                if own.is_some() { own.clone() } else { other.clone() }
+            }
+            _ => {
+                grouped = keys.len() == 1
+                own.clone()
+            }
+        }
+        .None => match old {
+            .Text { text, .. } => .Some(text.clone())
+            .Group(own) => {
+                grouped = true
+                own.clone()
+            }
+            .None => .None
+        }
+    }
+    let .Some(text) = found else { return .None }
+    if text.starts_with("\0") { return .Some(text[1..text.len()].clone()) }
+    if alpha.is_empty() || grouped { .Some(text) } else { .Some(with_alpha(text, alpha)) }
+}
+
+/// Splits `a.b[c.d]` into `a`, `b` and `c.d`.
+priv fn split_path(path: str) -> Vec<str> {
+    let keys: Vec<str> = Vec.new()
+    for part in segment(path, '.') {
+        let done: u64 = 0
+        while find(part, "[", done) is .Some(open) {
+            let .Some(close) = find(part, "]", open) else { break }
+            if open > done { keys.push(part[done..open].clone()) }
+            keys.push(part[open + 1..close].clone())
+            done = close + 1
+        }
+        if done < part.len() || !part.contains("[") { keys.push(part[done..part.len()].clone()) }
+    }
+    keys
+}
+
+/// The name of the theme variable for a path: `fontSize.xs.1.lineHeight` is `--text-xs--line-height`.
+priv fn old_variable_name(keys: Vec<str>) -> Option<str> {
+    if keys.len() > 1 && keys[1] == "DEFAULT" && is_listed(keys[0], " borderWidth outlineWidth ringColor ringWidth transitionDuration transitionTimingFunction ") { return .Some("--default-${kebab(keys[0])}") }
+    if keys[0] == "container" { return .None }
+    let parts: Vec<str> = Vec.new()
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if key.is_empty() { return .None }
+        for j in 0..key.len() { if !is_name_byte(key.byte(j)) && !is_any(key.byte(j), "%/.") { return .None } }
+        if i == keys.len() - 1 && key == "DEFAULT" { continue }
+        let part = match key {
+            "1" if i < keys.len() - 1 => ""
+            _ if i == 0 => kebab(section_name(key))
+            _ if key.starts_with("-") || key == "lineHeight" => kebab(key)
+            _ => key.clone()
+        }
+        parts.push(part.replace(".", "_"))
+    }
+    .Some("--${std.text.join(parts, "-")}")
+}
+
+priv fn section_name(key: str) -> str {
+    match key {
+        "animation" => "animate"
+        "aspectRatio" => "aspect"
+        "borderRadius" => "radius"
+        "boxShadow" => "shadow"
+        "colors" => "color"
+        "containers" | "maxWidth" => "container"
+        "fontFamily" => "font"
+        "fontSize" => "text"
+        "letterSpacing" => "tracking"
+        "lineHeight" => "leading"
+        "screens" => "breakpoint"
+        "transitionTimingFunction" => "ease"
+        _ => key.clone()
+    }
+}
+
+priv fn kebab(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let upper = b >= 'A' && b <= 'Z' && i > 0 && text.byte(i - 1) >= 'a' && text.byte(i - 1) <= 'z'
+        if upper { out.push_byte('-') }
+        out.push_byte(if upper { std.text.ascii_lower(b) } else { b })
+    }
+    (move out).into_str_lossy()
+}
+
+/// What `@theme` has for a path.
+fn Theme.old_variable(theme: Theme, keys: Vec<str>) -> OldValue {
+    let .Some(name) = old_variable_name(keys) else { return .None }
+    let own = theme.value(name)
+    let is_default = if theme.positions.lookup(name) is .Some(i) { (theme.variables[i].options & DEFAULT) != 0 } else { false }
+    let .Some(text) = own else {
+        if keys[keys.len() - 1] == "DEFAULT" { return .None }
+        for variable in theme.variables { if !variable.removed && variable.key.starts_with("$name-") { return .Group(.None) } }
+        return .None
+    }
+    if keys[keys.len() - 1] == "DEFAULT" { return .Text { text, is_default } }
+    let children = theme.children(name)
+    if keys.len() > 1 && children.is_empty() { .Text { text, is_default } } else { .Group(.Some(text)) }
+}
+
+/// The variables in the namespace `name`, without those that belong to another variable, such as
+/// `--text-sm--line-height`.
+fn Theme.children(theme: Theme, name: str) -> Vec<(str, str)> {
+    let found: Vec<(str, str)> = Vec.new()
+    for variable in theme.variables {
+        if variable.removed || !variable.key.starts_with("$name-") { continue }
+        let key = variable.key[name.len() + 1..variable.key.len()].clone()
+        if !key.starts_with("-") && !key.contains("--") { found.push((key, variable.value.clone())) }
+    }
+    found
+}
+
+/// What the v3 theme has for a path.
+fn Theme.old_config(theme: Theme, keys: Vec<str>) -> OldValue {
+    let values: Map<str, str> = Map.new()
+    if !theme.read_section(keys[0], mut values) { return .None }
+    if keys.len() == 1 { return .Group(values.lookup("DEFAULT")) }
+    let key = ""
+    for i in 1..keys.len() {
+        key = if i == 1 { keys[1].clone() } else { "$key-${keys[i]}" }
+        // A space only separates the items of a list.
+        if key.contains(" ") { return .None }
+        let .Some(text) = values.lookup(key) else { continue }
+        if i == keys.len() - 1 { return .Text { text, is_default: false } }
+        let extra = "$key ${std.text.join(keys.view_of()[i + 1..keys.len()].to_vec(), " ")}"
+        return if values.lookup(extra) is .Some(more) { .Text { text: more, is_default: false } } else { .None }
+    }
+    .None
+}
+
+/// Adds the values of one part of the v3 theme to `values`.
+fn Theme.read_section(theme: Theme, name: str, mut values: Map<str, str>) -> bool {
+    for (section, lines) in OLD_THEME {
+        if section != name { continue }
+        for line in lines.split("\n") {
+            if line.starts_with("@--") { theme.add_children(line[1..line.len()].clone(), mut values) }
+            else if line.starts_with("@") {
+                let other = line[1..line.len()].clone()
+                theme.read_section(other, mut values)
+                theme.add_children("--${kebab(section_name(other))}", mut values)
+            }
+            else if find(line, "=", 0) is .Some(equals) {
+                let text = line[equals + 1..line.len()].clone()
+                values.insert(line[0..equals].clone(), if text.starts_with("*") { "\0${text[1..text.len()]}" } else { text })
+            }
+        }
+        return true
+    }
+    false
+}
+
+fn Theme.add_children(theme: Theme, name: str, mut values: Map<str, str>) {
+    if theme.value(name) is .Some(own) { values.insert("DEFAULT", own) }
+    for (key, text) in theme.children(name) { values.insert(key.clone(), text.clone()) }
+}

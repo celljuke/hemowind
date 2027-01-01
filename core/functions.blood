@@ -47,8 +47,8 @@ priv fn call_function(name: str, values: [Value], theme: Theme, in_at_rule: bool
         "--alpha" => .Some(alpha_function(first, args.len())?)
         _ => {
             let path = unquote(first)
-            if !path.starts_with("--") { fail Invalid { message: "Hemowind does not support `theme($path)` yet. Use the name of a theme variable, such as `--theme(--color-red-500)`." } }
-            if resolve_path(theme, path, true) is .Some(text) { return .Some(text) }
+            let found = if path.starts_with("--") { resolve_path(theme, path, true) } else { theme.old_value(path) }
+            if found is .Some(text) && !text.is_empty() { return .Some(text) }
             if args.len() > 1 { return .Some(rest) }
             fail Invalid { message: "Could not resolve value for theme function: `theme($path)`. Consider checking if the path is correct or provide a fallback value to silence this error." }
         }

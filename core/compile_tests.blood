@@ -42,7 +42,7 @@ test "asks for imported stylesheets" {
 }
 
 test "refuses what it cannot compile yet" {
-    assert refused("a { @apply flex }") == "Hemowind does not support `@apply` yet."
+    assert refused("@plugin 'x';") == "Hemowind does not support `@plugin` yet."
 }
 
 // Tailwind 4.3.5 loses or changes CSS in these four cases.

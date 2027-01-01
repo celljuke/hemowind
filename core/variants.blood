@@ -16,7 +16,7 @@ priv fn add_variants(mut registry: Registry, theme: Theme) {
             "COMPOUND" => registry.add_variant(name, VariantInfo { kind: .Compound, order, compounds: STYLE_RULES, compounds_with: STYLE_RULES })
             "STYLE" => registry.add_variant(name, VariantInfo { kind: .Functional, order, compounds: STYLE_RULES })
             "AT" => registry.add_variant(name, VariantInfo { kind: .Functional, order, compounds: AT_RULES })
-            _ => registry.add_rules(name, text.split("|").map { part => part.clone() }, order, if name.starts_with("*") { 0 } else { rule_kind(text) })
+            _ => registry.add_rules(name, text.split("|").map { part => part.clone() }, order, if name.starts_with("*") { 0 } else if text == "{hover}" { STYLE_RULES } else { rule_kind(text) })
         }
     }
 }
@@ -38,7 +38,7 @@ fn Registry.add_rules(mut registry: Registry, name: str, move rules: Vec<str>, o
 
 /// Puts what is inside `rule` into the rules that `variant` makes. Returns false when the variant
 /// cannot be used this way. `inside` is set for a variant that another variant takes.
-priv fn apply_variant(mut tree: Tree, theme: Theme, registry: Registry, rule: u64, variant: Variant, inside: bool) -> bool {
+priv fn apply_variant(mut tree: Tree, theme: Theme, design: Design, rule: u64, variant: Variant, inside: bool) -> bool fails { Invalid } {
     let inner = tree.all[rule].nodes.clone()
     let made: Vec<u64> = Vec.new()
     match variant {
@@ -53,25 +53,24 @@ priv fn apply_variant(mut tree: Tree, theme: Theme, registry: Registry, rule: u6
             } else { tree.all[added].nodes = move inner }
             made.push(added)
         }
-        .Static { root } => {
-            let .Some(rules) = registry.rules.lookup(root) else { return false }
+        .Static { root } => if design.bodies.lookup(root) is .Some(body) { made = design.fill_body(mut tree, theme, body, move inner)? } else {
+            let .Some(rules) = design.registry.rules.lookup(root) else { return false }
+            let scoped = rules.any { text => text.starts_with("@scope") }
+            if scoped { inner = [tree.add_context(FROM_USER, move inner)].to_vec() }
             for text in rules {
-                if text == "HOVER" {
+                let added = tree.add_rule(if text == "{hover}" { "&:hover" } else { text.replace("{content}", "") })
+                made.push(added)
+                if text == "{hover}" {
                     let media = tree.add(.AtRule, "@media", "(hover: hover)")
                     tree.all[media].nodes = inner.clone()
-                    made.push(tree.add(.Rule, "", "&:hover"))
-                    tree.all[made[0]].nodes.push(media)
-                } else if text.starts_with("CONTENT ") {
-                    made.push(tree.add(.Rule, "", text[8..text.len()].clone()))
+                    tree.all[added].nodes.push(media)
+                } else if text.starts_with("{content}") {
                     let nodes = [content_property(mut tree), tree.add_declaration("content", "var(--tw-content)", false)].to_vec()
                     for id in inner { nodes.push(id) }
-                    tree.all[made[0]].nodes = move nodes
-                } else {
-                    let added = tree.add_rule(text)
-                    tree.all[added].nodes = inner.clone()
-                    made.push(added)
-                }
+                    tree.all[added].nodes = move nodes
+                } else { tree.all[added].nodes = inner.clone() }
             }
+            if scoped { made = [tree.add_context(FROM_VARIANT, move made)].to_vec() }
         }
         .Functional { root, value, modifier } => {
             let .Some(argument) = value else { return false }
@@ -83,7 +82,7 @@ priv fn apply_variant(mut tree: Tree, theme: Theme, registry: Registry, rule: u6
         .Compound { root, modifier, variant: other } => {
             // The other variant goes around nothing first, so that only its own rules change.
             let empty = tree.add(.Context, "", "")
-            if !apply_variant(mut tree, theme, registry, empty, other.view(), true) { return false }
+            if !apply_variant(mut tree, theme, design, empty, other.view(), true)? { return false }
             made = tree.all[empty].nodes.clone()
             if root == "not" && made.len() > 1 { return false }
             let relative = if other.view() is .Arbitrary { relative: r, .. } { r } else { false }
@@ -94,7 +93,7 @@ priv fn apply_variant(mut tree: Tree, theme: Theme, registry: Registry, rule: u6
                 let applied = if root == "not" { negate(mut tree, id) } else {
                     let marker = if theme.prefix.is_empty() { root.clone() } else { "${theme.prefix}\\:$root" }
                     if modifier is .Some(m) { marker = "$marker\\/${m.text}" }
-                    change_selector(mut tree, id, root, marker)
+                    change_selectors(mut tree, id, root, marker, false) ?? false
                 }
                 if !applied { return false }
             }
@@ -116,61 +115,80 @@ priv fn content_property(mut tree: Tree) -> u64 {
 
 /// Puts `inner` in the rules under `id` that have nothing inside.
 priv fn fill_empty(mut tree: Tree, id: u64, inner: Vec<u64>) {
-    if tree.all[id].nodes.is_empty() {
+    let kind = tree.all[id].kind
+    if (kind == .Rule || kind == .AtRule) && tree.all[id].nodes.is_empty() {
         tree.all[id].nodes = inner.clone()
         return
     }
     for child in tree.all[id].nodes.clone() { fill_empty(mut tree, child, inner) }
 }
 
-/// Changes the one selector under `id` for `group`, `peer`, `in` or `has`. Returns false when there
-/// is no selector, or one inside another.
-priv fn change_selector(mut tree: Tree, id: u64, root: str, marker: str) -> bool {
-    let rule = id
-    while tree.all[rule].kind == .AtRule {
-        if tree.all[rule].nodes.is_empty() { return false }
-        rule = tree.all[rule].nodes[0]
-    }
-    if has_selector(tree, tree.all[rule].nodes) { return false }
-    let selector = tree.all[rule].value.replace("&", if root == "in" || root == "has" { "*" } else { ":where(.$marker)" })
-    if root == "in" { selector = ":where($selector) &" }
-    else if root == "has" { selector = "&:has($selector)" }
-    else {
-        if segment(selector, ',').len() > 1 { selector = ":is($selector)" }
-        selector = if root == "group" { ":is($selector &)" } else { ":is($selector ~ &)" }
-    }
-    tree.all[rule].value = move selector
-    true
-}
-
-priv fn has_selector(tree: Tree, nodes: Vec<u64>) -> bool {
-    for id in nodes { if tree.all[id].kind == .Rule || has_selector(tree, tree.all[id].nodes) { return true } }
-    false
-}
-
-/// Turns the rule `id`, and the rule inside it if there is one, into the opposite. The opposite of
-/// two conditions is that one or the other fails, so they end up next to each other.
-priv fn negate(mut tree: Tree, id: u64) -> bool {
-    let selectors: Vec<u64> = Vec.new()
-    let conditions: Vec<u64> = Vec.new()
-    let current = id
-    while true {
-        let node = tree.all[current].clone()
-        if node.kind == .Rule {
-            if node.value.contains("::") { return false }
-            let parts = segment(node.value, ',').map { part => part.replace("&", "*") }
-            selectors.push(tree.add(.Rule, "", "&:not(${std.text.join(parts, ", ")})"))
-        } else {
-            if rule_kind(node.name) == 0 || segment(node.value, ',').len() > 1 { return false }
-            conditions.push(tree.add(.AtRule, node.name, if node.name == "@container" { negate_container(node.value) } else { negate_condition(node.value) }))
+/// Changes the selectors under `id` for `group`, `peer`, `in` or `has`. Returns whether there were
+/// any, or nothing when one is inside another.
+priv fn change_selectors(mut tree: Tree, id: u64, root: str, marker: str, inside: bool) -> Option<bool> {
+    let is_rule = tree.all[id].kind == .Rule
+    let changed = is_rule
+    if is_rule {
+        if inside { return .None }
+        let selector = tree.all[id].value.replace("&", if root == "in" || root == "has" { "*" } else { ":where(.$marker)" })
+        if root == "in" { selector = ":where($selector) &" }
+        else if root == "has" { selector = "&:has($selector)" }
+        else {
+            if segment(selector, ',').len() > 1 { selector = ":is($selector)" }
+            selector = if root == "group" { ":is($selector &)" } else { ":is($selector ~ &)" }
         }
-        if node.nodes.is_empty() { break }
-        current = node.nodes[0]
+        tree.all[id].value = move selector
     }
-    if selectors.len() > 1 || conditions.len() > 1 { return false }
-    for condition in conditions { selectors.push(condition) }
-    tree.all[id] = if selectors.len() == 1 { tree.all[selectors[0]].clone() } else { Node { kind: .Rule, name: "", value: "&", important: false, nodes: move selectors } }
-    true
+    for child in tree.all[id].nodes.clone() {
+        let .Some(more) = change_selectors(mut tree, child, root, marker, inside || is_rule) else { return .None }
+        if more { changed = true }
+    }
+    .Some(changed)
+}
+
+/// Turns the rule `id`, and the rules inside it, into the opposite. The opposite of two conditions is
+/// that one or the other fails, so they end up next to each other.
+priv fn negate(mut tree: Tree, id: u64) -> bool {
+    let paths: Vec<Vec<u64>> = Vec.new()
+    let path: Vec<u64> = Vec.new()
+    empty_paths(tree, id, mut path, mut paths)
+    let applied = false
+    // Like Tailwind, each path starts at what the one before it made.
+    for steps in paths {
+        let selectors: Vec<u64> = Vec.new()
+        let conditions: Vec<u64> = Vec.new()
+        for step in steps {
+            let node = tree.all[step].clone()
+            if node.kind == .Rule { selectors.push(step) } else if node.kind == .AtRule { conditions.push(step) }
+        }
+        if selectors.len() > 1 || conditions.len() > 1 { break }
+        let made: Vec<u64> = Vec.new()
+        for step in selectors {
+            let selector = tree.all[step].value.clone()
+            if selector.contains("::") { return false }
+            let parts = segment(selector, ',').map { part => part.replace("&", "*") }
+            made.push(tree.add(.Rule, "", "&:not(${std.text.join(parts, ", ")})"))
+        }
+        for step in conditions {
+            let (name, text) = (tree.all[step].name.clone(), tree.all[step].value.clone())
+            if (name != "@media" && name != "@supports" && name != "@container") || segment(text, ',').len() > 1 { return false }
+            made.push(tree.add(.AtRule, name, if name == "@container" { negate_container(text) } else { negate_condition(text) }))
+        }
+        tree.all[id] = Node { kind: .Rule, name: "", value: "&", important: false, nodes: move made }
+        applied = true
+    }
+    let node = tree.all[id].clone()
+    if node.kind == .Rule && node.value == "&" && node.nodes.len() == 1 { tree.all[id] = tree.all[node.nodes[0]].clone() }
+    applied
+}
+
+/// Collects the way from `id` to each rule inside it that has nothing inside.
+priv fn empty_paths(tree: Tree, id: u64, mut path: Vec<u64>, mut found: Vec<Vec<u64>>) {
+    if tree.all[id].kind != .Rule && tree.all[id].kind != .AtRule { return }
+    path.push(id)
+    if tree.all[id].nodes.is_empty() { found.push(path.clone()) }
+    for child in tree.all[id].nodes { empty_paths(tree, child, mut path, mut found) }
+    path.truncate(path.len() - 1)
 }
 
 priv fn negate_condition(text: str) -> str {

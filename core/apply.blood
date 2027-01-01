@@ -1,0 +1,183 @@
+namespace hemowind
+
+/// The rules with an `@apply` somewhere inside, and the utilities that those need.
+priv struct Applies {
+    parents: Vec<u64>,
+    needs: Map<u64, Vec<str>>,
+    /// The nodes that define each custom utility, by its name without `-*`.
+    utilities: Map<str, Vec<u64>>,
+    found: bool,
+    /// The parents in an order in which each comes after the utilities that it needs.
+    sorted: Vec<u64>,
+    done: Set<u64>,
+}
+
+/// Replaces each `@apply` under `top` with the CSS of its classes. Returns whether there were any.
+priv fn replace_applies(mut tree: Tree, theme: Theme, design: Design, top: u64) -> bool fails { Invalid } {
+    let state = Applies { parents: Vec.new(), needs: Map.new(), utilities: Map.new(), found: false, sorted: Vec.new(), done: Set.new() }
+    let path: Vec<u64> = Vec.new()
+    state.collect(tree, design, top, mut path)?
+    for parent in state.parents.clone() { state.sort(tree, design, parent, mut path)? }
+    for parent in state.sorted { apply_inside(mut tree, theme, design, parent)? }
+    state.found
+}
+
+fn Applies.collect(mut state: Applies, tree: Tree, design: Design, id: u64, mut path: Vec<u64>) fails { Invalid } {
+    path.push(id)
+    for child in tree.all[id].nodes {
+        if tree.is_at_rule(child, "@keyframes") {
+            let applies: Vec<u64> = Vec.new()
+            find_applies(tree, child, mut applies)
+            if !applies.is_empty() { fail Invalid { message: "You cannot use `@apply` inside `@keyframes`." } }
+            continue
+        }
+        if tree.is_at_rule(child, "@utility") {
+            let name = root_name(tree.all[child].value)
+            let all = state.utilities.lookup(name).unwrap_or(Vec.new())
+            all.push(child)
+            state.utilities.insert(name, all)
+            let applies: Vec<u64> = Vec.new()
+            find_applies(tree, child, mut applies)
+            for apply in applies {
+                state.add_parent(child)
+                for need in roots_of(tree.all[apply].value, design) { state.add_need(child, need) }
+            }
+        } else if tree.is_at_rule(child, "@apply") {
+            state.found = true
+            state.add_parent(id)
+            for need in roots_of(tree.all[child].value, design) { for parent in path { if state.needs.contains(parent) { state.add_need(parent, need) } } }
+        }
+        state.collect(tree, design, child, mut path)?
+    }
+    path.truncate(path.len() - 1)
+}
+
+fn Applies.add_parent(mut state: Applies, id: u64) {
+    if state.needs.contains(id) { return }
+    state.parents.push(id)
+    state.needs.insert(id, Vec.new())
+}
+
+fn Applies.add_need(mut state: Applies, id: u64, need: str) {
+    let needs = state.needs.lookup(id).unwrap_or(Vec.new())
+    if needs.contains(need) { return }
+    needs.push(need.clone())
+    state.needs.insert(id, needs)
+}
+
+/// Adds `id` to the sorted list, after what it needs. `path` is how it got there.
+fn Applies.sort(mut state: Applies, tree: Tree, design: Design, id: u64, mut path: Vec<u64>) fails { Invalid } {
+    if state.done.contains(id) { return }
+    for i in 0..path.len() {
+        if path[i] != id { continue }
+        let next = path[(i + 1) % path.len()]
+        if tree.is_at_rule(id, "@utility") && tree.is_at_rule(next, "@utility") { check_self_use(tree, design, id, root_name(tree.all[next].value))? }
+        let (first, second) = ("", "")
+        print_node(tree, id, 0, mut first)
+        print_node(tree, next, 0, mut second)
+        fail Invalid { message: "Circular dependency detected:\n\n$first\nRelies on:\n\n$second" }
+    }
+    path.push(id)
+    for need in state.needs.lookup(id).unwrap_or(Vec.new()) {
+        for utility in state.utilities.lookup(need).unwrap_or(Vec.new()) { state.sort(tree, design, utility, mut path)? }
+    }
+    path.truncate(path.len() - 1)
+    state.done.insert(id)
+    state.sorted.push(id)
+}
+
+/// Fails when an `@apply` under `id` uses the utility `root`.
+priv fn check_self_use(tree: Tree, design: Design, id: u64, root: str) fails { Invalid } {
+    let applies: Vec<u64> = Vec.new()
+    find_applies(tree, id, mut applies)
+    for apply in applies {
+        for name in words(tree.all[apply].value) {
+            if roots_of(name, design).contains(root) { fail Invalid { message: "You cannot `@apply` the `$name` utility here because it creates a circular dependency." } }
+        }
+    }
+}
+
+priv fn find_applies(tree: Tree, id: u64, mut found: Vec<u64>) {
+    for child in tree.all[id].nodes {
+        if tree.is_at_rule(child, "@apply") { found.push(child) }
+        find_applies(tree, child, mut found)
+    }
+}
+
+priv fn root_name(params: str) -> str { if params.ends_with("-*") { params[0..params.len() - 2].clone() } else { params.clone() } }
+
+/// The names of the utilities in a list of classes.
+priv fn roots_of(classes: str, design: Design) -> Vec<str> {
+    let found: Vec<str> = Vec.new()
+    for name in words(classes) {
+        for class in parse_class(name, design.registry) {
+            match class.utility {
+                .Static { root } | .Functional { root, .. } => found.push(root.clone())
+                .Property { .. } => { }
+            }
+        }
+    }
+    found
+}
+
+/// Splits at whitespace. An empty text is one empty word.
+priv fn words(text: str) -> Vec<str> {
+    let found: Vec<str> = Vec.new()
+    let start: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && !is_space(text.byte(i)) && text.byte(i) != '\r' { continue }
+        if i > start { found.push(text[start..i].clone()) }
+        start = i + 1
+    }
+    if found.is_empty() { found.push("") }
+    found
+}
+
+priv fn apply_inside(mut tree: Tree, theme: Theme, design: Design, id: u64) fails { Invalid } {
+    let nodes: Vec<u64> = Vec.new()
+    for child in tree.all[id].nodes.clone() {
+        let made: Option<Vec<u64>> = if tree.is_at_rule(child, "@apply") { apply_classes(mut tree, theme, design, child)? } else { Option.None }
+        if made is .Some(all) { for node in all { nodes.push(node) } }
+        else {
+            apply_inside(mut tree, theme, design, child)?
+            nodes.push(child)
+        }
+    }
+    tree.all[id].nodes = move nodes
+}
+
+/// Makes the CSS for the `@apply` in the node `id`. Returns nothing for one that has only names with
+/// dashes. Those are mixins: https://drafts.csswg.org/css-mixins-1/#apply-rule
+priv fn apply_classes(mut tree: Tree, theme: Theme, design: Design, id: u64) -> Option<Vec<u64>> fails { Invalid } {
+    let all = words(tree.all[id].value)
+    let mixins = all.filter { name => name.starts_with("--") }
+    if mixins.len() == all.len() { return .None }
+    if !mixins.is_empty() { fail Invalid { message: "You cannot use `@apply` with both mixins and utilities. Please move `@apply ${std.text.join(mixins, " ")}` into a separate rule." } }
+    if !tree.all[id].nodes.is_empty() { fail Invalid { message: "The rule `@apply ${std.text.join(all, " ")}` must not have a body." } }
+    let nodes: Vec<u64> = Vec.new()
+    for rule in compile_classes(mut tree, theme, design, all.view_of(), true)? {
+        if tree.all[rule].kind == .Rule { for child in tree.all[rule].nodes { nodes.push(child) } } else { nodes.push(rule) }
+    }
+    .Some(nodes)
+}
+
+/// Says why `@apply` cannot use the class `name`.
+priv fn explain_class(mut tree: Tree, theme: Theme, design: Design, name: str) -> Invalid fails { Invalid } {
+    if !theme.prefix.is_empty() && !name.starts_with(theme.prefix) { return Invalid { message: "Cannot apply unprefixed utility class `$name`. Did you mean `${theme.prefix}:$name`?" } }
+    if design.ignored.contains(name) { return Invalid { message: "Cannot apply utility class `$name` because it has been explicitly disabled: https://tailwindcss.com/docs/detecting-classes-in-source-files#explicitly-excluding-classes" } }
+    let parts = segment(name, ':')
+    if parts.len() > 1 && !compile_classes(mut tree, theme, design, [parts[parts.len() - 1].clone()], false)?.is_empty() {
+        let unknown: Vec<str> = Vec.new()
+        for i in 0..parts.len() - 1 {
+            if compile_classes(mut tree, theme, design, ["${parts[i]}:[--tw-variant-check:1]"], false)?.is_empty() { unknown.push("`${parts[i]}`") }
+        }
+        if unknown.len() == 1 { return Invalid { message: "Cannot apply utility class `$name` because the ${unknown[0]} variant does not exist." } }
+        if unknown.len() > 1 {
+            let last = unknown.len() - 1
+            let list = std.text.join(unknown.view_of()[0..last].to_vec(), ", ")
+            return Invalid { message: "Cannot apply utility class `$name` because the $list${if last > 1 { "," } else { "" }} and ${unknown[last]} variants do not exist." }
+        }
+    }
+    if theme.positions.is_empty() { return Invalid { message: "Cannot apply unknown utility class `$name`. Are you using CSS modules or similar and missing `@reference`? https://tailwindcss.com/docs/functions-and-directives#reference-directive" } }
+    Invalid { message: "Cannot apply unknown utility class `$name`" }
+}

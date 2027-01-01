@@ -58,6 +58,14 @@ fn Tree.add_context(mut tree: Tree, name: str, move nodes: Vec<u64>) -> u64 {
     id
 }
 
+/// Copies `id` and everything inside it.
+fn Tree.duplicate(mut tree: Tree, id: u64) -> u64 {
+    let node = tree.all[id].clone()
+    node.nodes = node.nodes.map { child => tree.duplicate(child) }
+    tree.all.push(node)
+    tree.all.len() - 1
+}
+
 fn Tree.is_at_rule(tree: Tree, id: u64, name: str) -> bool {
     tree.all[id].kind == .AtRule && tree.all[id].name == name
 }

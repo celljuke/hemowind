@@ -1,0 +1,171 @@
+namespace hemowind
+
+/// A variant that `@custom-variant` defines.
+priv struct CustomVariant {
+    name: str,
+    /// What it makes, as in [[Registry.rules]], when it has no body.
+    rules: Vec<str>,
+    /// The node with its body.
+    body: Option<u64>,
+    /// The variants that its body uses.
+    needs: Vec<str>,
+}
+
+priv fn is_variant_name(name: str) -> bool {
+    let text = if name.starts_with("@") { name[1..name.len()].clone() } else { name.clone() }
+    for i in 0..text.len() { if !is_name_byte(text.byte(i)) { return false } }
+    (is_digit(at(text, 0)) || (at(text, 0) >= 'a' && at(text, 0) <= 'z')) && !text.ends_with("-") && !text.ends_with("_")
+}
+
+/// Reads the `@custom-variant` in the node `id`.
+priv fn read_variant(tree: Tree, id: u64) -> CustomVariant fails { Invalid } {
+    let parts = segment(tree.all[id].value, ' ')
+    let name = parts[0].clone()
+    let selector = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let has_body = !tree.all[id].nodes.is_empty()
+    if !is_variant_name(name) { fail Invalid { message: "`@custom-variant $name` defines an invalid variant name. Variants should only contain alphanumeric, dashes, or underscore characters and start with a lowercase letter or number." } }
+    if has_body && !selector.is_empty() { fail Invalid { message: "`@custom-variant $name` cannot have both a selector and a body." } }
+    if has_body {
+        let needs: Vec<str> = Vec.new()
+        find_variants(tree, id, mut needs)
+        return CustomVariant { name, rules: Vec.new(), body: .Some(id), needs }
+    }
+    if selector.is_empty() { fail Invalid { message: "`@custom-variant $name` has no selector or body." } }
+    let styles: Vec<str> = Vec.new()
+    let at_rules: Vec<str> = Vec.new()
+    let all = segment(if selector.len() < 2 { "" } else { selector[1..selector.len() - 1].clone() }, ',')
+    for part in all {
+        let text = part.trim()
+        if text.is_empty() { fail Invalid { message: "`@custom-variant $name (${std.text.join(all, ",")})` selector is invalid." } }
+        if text.starts_with("@") { at_rules.push(text.clone()) } else { styles.push(text.clone()) }
+    }
+    let rules: Vec<str> = if styles.is_empty() { Vec.new() } else { [std.text.join(styles, ", ")].to_vec() }
+    rules.append_move(at_rules)
+    CustomVariant { name, rules, body: .None, needs: Vec.new() }
+}
+
+priv fn find_variants(tree: Tree, id: u64, mut found: Vec<str>) {
+    for child in tree.all[id].nodes {
+        if tree.is_at_rule(child, "@variant") && !found.contains(tree.all[child].value) { found.push(tree.all[child].value.clone()) }
+        find_variants(tree, child, mut found)
+    }
+}
+
+priv fn has_slot(tree: Tree, id: u64) -> bool {
+    for child in tree.all[id].nodes { if tree.is_at_rule(child, "@slot") || has_slot(tree, child) { return true } }
+    false
+}
+
+/// Adds the variants of a stylesheet after the built-in ones. A second definition of a name wins, in
+/// the place of the first.
+fn Design.add_variants(mut design: Design, tree: Tree, variants: [CustomVariant]) fails { Invalid } {
+    for i in 0..variants.len() {
+        let variant = variants[i].clone()
+        check_cycle(variants, variant.name, Vec.new())?
+        let rules = variant.rules.clone()
+        if variant.body is .Some(body) {
+            rule_texts(tree, body, mut rules)
+            design.bodies.insert(variant.name.clone(), body)
+        }
+        let kind = rules_kind(rules)
+        design.registry.add_rules(variant.name, move rules, VARIANTS.len() + 1 + i, kind)
+    }
+}
+
+/// Fails when a variant needs itself to be defined. `path` is how it got to `name`.
+priv fn check_cycle(variants: [CustomVariant], name: str, path: Vec<str>) fails { Invalid } {
+    for variant in variants {
+        if variant.name != name { continue }
+        if path.contains(name) {
+            let text = ""
+            let marked = false
+            let chain = path.clone()
+            chain.push(name.clone())
+            for i in 0..path.len() {
+                let note = if chain[i] == name && !marked { " /* ← */" } else { "" }
+                if chain[i] == name { marked = true }
+                text.push("@custom-variant ${chain[i]} {$note\n  @variant ${chain[i + 1]} { … }\n}\n")
+            }
+            fail Invalid { message: "Circular dependency detected in custom variants:\n\n$text" }
+        }
+        let next = path.clone()
+        next.push(name.clone())
+        for need in variant.needs { check_cycle(variants, need, next)? }
+    }
+}
+
+/// Collects the selectors and at-rules under `id`, to see how other variants can use them.
+priv fn rule_texts(tree: Tree, id: u64, mut found: Vec<str>) {
+    for child in tree.all[id].nodes {
+        let node = tree.all[child]
+        if node.kind == .Rule { found.push(node.value.clone()) }
+        if node.kind == .AtRule && node.name != "@slot" && node.name != "@variant" { found.push("${node.name} ${node.value}") }
+        rule_texts(tree, child, mut found)
+    }
+}
+
+/// Makes the body of a custom variant around `inner`.
+fn Design.fill_body(design: Design, mut tree: Tree, theme: Theme, body: u64, move inner: Vec<u64>) -> Vec<u64> fails { Invalid } {
+    let made = tree.duplicate(body)
+    replace_variants(mut tree, theme, design, made)?
+    let texts: Vec<str> = Vec.new()
+    rule_texts(tree, body, mut texts)
+    let scoped = texts.any { text => text.starts_with("@scope ") }
+    if scoped { inner = [tree.add_context(FROM_USER, move inner)].to_vec() }
+    fill_slots(mut tree, made, inner)
+    let nodes = tree.all[made].nodes.clone()
+    if scoped { [tree.add_context(FROM_VARIANT, move nodes)].to_vec() } else { nodes }
+}
+
+priv fn fill_slots(mut tree: Tree, id: u64, inner: Vec<u64>) {
+    let nodes: Vec<u64> = Vec.new()
+    for child in tree.all[id].nodes.clone() {
+        if tree.is_at_rule(child, "@slot") {
+            for node in inner { nodes.push(node) }
+            continue
+        }
+        if tree.is_at_rule(child, "@keyframes") || tree.is_at_rule(child, "@property") {
+            let root = tree.add(.AtRoot, "", "")
+            tree.all[root].nodes.push(child)
+            nodes.push(root)
+            continue
+        }
+        fill_slots(mut tree, child, inner)
+        nodes.push(child)
+    }
+    tree.all[id].nodes = move nodes
+}
+
+/// Replaces each `@variant` under `id` with the rules of its variants.
+priv fn replace_variants(mut tree: Tree, theme: Theme, design: Design, id: u64) -> bool fails { Invalid } {
+    let found = false
+    let nodes: Vec<u64> = Vec.new()
+    for child in tree.all[id].nodes.clone() {
+        if !tree.is_at_rule(child, "@variant") {
+            if replace_variants(mut tree, theme, design, child)? { found = true }
+            nodes.push(child)
+            continue
+        }
+        found = true
+        let rules: Vec<u64> = Vec.new()
+        for group in segment(tree.all[child].value, ',') {
+            let rule = tree.add(.Rule, "", "&")
+            tree.all[rule].nodes = tree.all[child].nodes.clone()
+            let stack = segment(group, ':')
+            stack.reverse()
+            for part in stack {
+                let name = part.trim()
+                if name.is_empty() { fail Invalid { message: "Cannot use `@variant` with empty variant" } }
+                let .Some(variant) = parse_variant(name, design.registry) else { fail Invalid { message: "Cannot use `@variant` with unknown variant: $name" } }
+                if !apply_variant(mut tree, theme, design, rule, variant, false)? { fail Invalid { message: "Cannot use `@variant` with variant: $name" } }
+            }
+            rules.push(rule)
+        }
+        for rule in rules {
+            replace_variants(mut tree, theme, design, rule)?
+            for node in tree.all[rule].nodes { nodes.push(node) }
+        }
+    }
+    tree.all[id].nodes = move nodes
+    found
+}

@@ -22,6 +22,12 @@ priv struct Found {
     utilities: Option<u64>,
     /// Whether the input used anything that only Tailwind understands.
     any: bool,
+    /// The nodes of each `@utility`.
+    custom_utilities: Vec<u64> = Vec.new(),
+    custom_variants: Vec<CustomVariant> = Vec.new(),
+    /// The classes in `@source inline()`, and those in `@source not inline()`.
+    inline: Vec<str> = Vec.new(),
+    ignored: Vec<str> = Vec.new(),
 }
 
 /// Compiles a Tailwind CSS stylesheet to plain CSS. CSS that uses nothing from Tailwind is
@@ -31,7 +37,7 @@ priv struct Found {
 /// Imports inside those can make it fail again.
 ///
 /// Ignores the candidates that are not classes, see [[known_names]]. A feature that is not
-/// supported yet, such as `@apply`, fails with [[Invalid]] instead of giving wrong CSS.
+/// supported yet, such as `@plugin`, fails with [[Invalid]] instead of giving wrong CSS.
 pub fn compile(input: Input) -> str fails { Invalid, Missing } {
     let tree = Tree { all: Vec.new() }
     let top = read_css(mut tree, input.css)?
@@ -41,17 +47,32 @@ pub fn compile(input: Input) -> str fails { Invalid, Missing } {
 
     let found = Found { theme: Theme.new(), important: false, theme_rule: .None, utilities: .None, any: imports }
     found.read_children(mut tree, top, Scope {})?
+    let design = Design.new(found.theme, found.important)
+    for name in found.ignored { design.ignored.insert(name.clone()) }
+    design.add_variants(tree, found.custom_variants.view_of())?
+    for id in found.custom_utilities { design.add_utility(mut tree, id)? }
     if found.theme_rule is .Some(rule) { add_theme(mut tree, found.theme, top, rule) }
+    if replace_variants(mut tree, found.theme, design, top)? { found.any = true }
     if replace_functions(mut tree, found.theme, top)? { found.any = true }
+    if replace_applies(mut tree, found.theme, design, top)? { found.any = true }
     if !found.any { return input.css.clone() }
 
     if found.utilities is .Some(id) {
         for name in input.candidates { if name.starts_with("--") { found.theme.mark_used(name) } }
-        let nodes = compile_classes(mut tree, found.theme, input.candidates.view_of(), found.important)
+        let candidates = found.inline.clone()
+        for name in input.candidates { candidates.push(name.clone()) }
+        let nodes = compile_classes(mut tree, found.theme, design, candidates.view_of(), false)?
         tree.all[id] = Node { kind: .Context, name: "", value: "", important: false, nodes: move nodes }
     }
+    remove_utilities(mut tree, top)
     let out = optimize(mut tree, mut found.theme, top, input.fallbacks)
     tree.print(out)
+}
+
+/// Removes each `@utility`. They are never nested in another at-rule.
+priv fn remove_utilities(mut tree: Tree, id: u64) {
+    tree.all[id].nodes = tree.all[id].nodes.filter { child => !tree.is_at_rule(child, "@utility") }
+    for child in tree.all[id].nodes.clone() { if tree.all[child].kind != .AtRule { remove_utilities(mut tree, child) } }
 }
 
 /// Fills `rule` with the theme variables, and puts the animations of the theme at the end.

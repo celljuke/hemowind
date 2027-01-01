@@ -294,3 +294,14 @@ priv fn rule_kind(rule: str) -> u8 {
     if !rule.starts_with("@") { return if rule.contains("::") { 0 } else { STYLE_RULES } }
     if rule.starts_with("@media") || rule.starts_with("@supports") || rule.starts_with("@container") { AT_RULES } else { 0 }
 }
+
+/// Like [[rule_kind]], for all the rules that a variant makes.
+priv fn rules_kind(rules: Vec<str>) -> u8 {
+    let kinds: u8 = 0
+    for rule in rules {
+        let kind = rule_kind(rule)
+        if kind == 0 { return 0 }
+        kinds = kinds | kind
+    }
+    kinds
+}

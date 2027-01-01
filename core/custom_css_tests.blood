@@ -1,0 +1,104 @@
+namespace hemowind
+
+/// Compiles `css` and returns the result on one line.
+priv fn build(css: str, classes: [str]) -> str fails { Invalid, Missing } {
+    let out = compile(Input { css: css.clone(), candidates: classes.to_vec() })?
+    std.text.join(words(out), " ")
+}
+
+/// The message of the error that `css` gives.
+priv fn problem(css: str) -> str {
+    try { build(css, [])? } catch { Invalid { message } => message, Missing { .. } => "missing import" }
+}
+
+test "adds a utility of your own" {
+    assert build("@utility big { width: 9px; }@tailwind utilities;", ["big", "hover:big"])? == ".big { width: 9px; } @media (hover: hover) { .hover\\:big:hover { width: 9px; } }"
+    assert build("@utility flex { gap: 1px; }@tailwind utilities;", ["flex"])? == ".flex { display: flex; gap: 1px; }"
+    assert problem("@utility Big { a: b; }").contains("defines an invalid utility name")
+    assert problem("@utility big {}").contains("is empty")
+    assert problem("a { @utility big { a: b; } }") == "`@utility` cannot be nested."
+}
+
+test "checks the names of utilities" {
+    for name in ["a", "-a", "a-*", "p-1.5", "w-50%", "text-xs/8", "a--*"] { assert is_utility_name(name) }
+    for name in ["", "A", "1a", "a-", "a*", "a-*-b", "p-1.a", "w-%", "a/", "a/b/c", "a.b-*"] { assert !is_utility_name(name) }
+}
+
+test "gives a utility a value" {
+    let css = "@theme{--tab-size-big:9}@utility tab-* { tab-size: --value(--tab-size, integer, [integer]); }@tailwind utilities;"
+    assert build(css, ["tab-4"])?.contains("tab-size: 4;")
+    assert build(css, ["tab-[7]"])?.contains("tab-size: 7;")
+    assert build(css, ["tab-big"])?.contains("tab-size: var(--tab-size-big);")
+    for name in ["tab", "tab-1.5", "tab-4/2", "tab-none"] { assert !build(css, [name.clone()])?.contains("tab-size:") }
+}
+
+// Tailwind 4.3.5 leaves `--value()` as it is here, or drops the class.
+test "gives a value inside a variant with a scope" {
+    let css = "@custom-variant s { @scope (.a) { @slot; } }@utility a-* { @variant s { b: --value(integer); } }@tailwind utilities;"
+    assert build(css, ["a-1"])? == "@scope (.a) { .a-1 { b: 1; } }"
+}
+
+test "tells a modifier from a ratio" {
+    let css = "@utility a-* { b: --value(integer); c: --modifier(integer); }@utility d-* { e: --value(ratio); f: --value(integer); }@tailwind utilities;"
+    assert build(css, ["a-1/2"])? == ".a-1\\/2 { b: 1; c: 2; }"
+    assert build(css, ["a-1"])? == ".a-1 { b: 1; }"
+    assert build(css, ["d-1/2"])? == ".d-1\\/2 { e: 1 / 2; }"
+    assert build(css, ["d-1"])? == ".d-1 { f: 1; }"
+}
+
+test "reads every way to write a theme value" {
+    for text in ["--text --line-height", "--text-* --line-height", "--text-\\* --line-height", "--text- * --line-height"] { assert tidy_argument(text) == "--text-*--line-height" }
+    assert tidy_argument("--color") == "--color-*"
+    assert tidy_argument("[ * ]") == "[*]"
+    assert tidy_argument("--default(1 2)") == "--default(1 2)"
+}
+
+test "adds variants of your own" {
+    assert build("@custom-variant hocus (&:hover, &:focus);@tailwind utilities;", ["hocus:flex"])? == ".hocus\\:flex:hover, .hocus\\:flex:focus { display: flex; }"
+    assert build("@custom-variant pad { @media (width > 1px) { &:hover { @slot; } } }@tailwind utilities;", ["pad:flex"])? == "@media (width > 1px) { .pad\\:flex:hover { display: flex; } }"
+    assert build("@custom-variant a (&.a);@custom-variant b { @variant a { @slot; } }@tailwind utilities;", ["b:flex"])? == ".b\\:flex.a { display: flex; }"
+    assert build("@custom-variant dark (.dark &);@tailwind utilities;", ["dark:flex", "not-dark:flex"])?.contains(":not(.dark *)")
+    assert problem("@custom-variant a {@variant b{@slot}}@custom-variant b {@variant a{@slot}}").starts_with("Circular dependency detected in custom variants:\n\n@custom-variant a { /* ← */\n  @variant b { … }\n}")
+    assert problem("@custom-variant a;") == "`@custom-variant a` has no selector or body."
+}
+
+test "uses a variant in your own CSS" {
+    assert build("a { @variant focus { b: c; } }", [])? == "a:focus { b: c; }"
+    assert build("a { @variant focus, active { b: c; } }", [])? == "a:focus { b: c; } a:active { b: c; }"
+    assert problem("a { @variant nope { b: c; } }") == "Cannot use `@variant` with unknown variant: nope"
+}
+
+test "puts the CSS of classes in your own rules" {
+    assert build("a { @apply underline flex; }", [])? == "a { display: flex; text-decoration-line: underline; }"
+    // The order of the utilities in the file does not matter.
+    assert build("a { @apply x; }@utility x { @apply y; }@utility y { z: 1; }", [])? == "a { z: 1; }"
+    assert build("a { @apply flex; @apply --mixin; }", [])? == "a { display: flex; @apply --mixin; }"
+}
+
+test "says why a class cannot be applied" {
+    assert problem("@theme{--a:b}a { @apply nope; }") == "Cannot apply unknown utility class `nope`"
+    assert problem("a { @apply x:y:flex; }") == "Cannot apply utility class `x:y:flex` because the `x` and `y` variants do not exist."
+    assert problem("@theme prefix(tw){}a { @apply flex; }") == "Cannot apply unprefixed utility class `flex`. Did you mean `tw:flex`?"
+    assert problem("@source not inline('flex');a { @apply flex; }").contains("explicitly disabled")
+    assert problem("@utility x { @apply x; }") == "You cannot `@apply` the `x` utility here because it creates a circular dependency."
+    assert problem("@keyframes x { to { @apply flex; } }") == "You cannot use `@apply` inside `@keyframes`."
+}
+
+test "adds classes from the stylesheet itself" {
+    assert build("@source inline('{hover:,}flex');@tailwind utilities;", [])? == ".flex { display: flex; } @media (hover: hover) { .hover\\:flex:hover { display: flex; } }"
+    assert build("@source not inline('flex');@tailwind utilities;", ["flex"])? == ""
+    assert expand_braces("a-{1..3}{x,y{1,2}}")?.len() == 9
+    assert std.text.join(expand_braces("{10..0..5}")?, " ") == "10 5 0"
+    assert expand_braces("{}")? == [""]
+}
+
+test "reads the paths of the v3 theme" {
+    let theme = Theme.new()
+    theme.define("--color-red-500", "#f00", 0)?
+    theme.define("--text-sm", "9px", 0)?
+    theme.define("--blur-sm", "1px", DEFAULT)?
+    let value = [("colors.red.500", "#f00"), ("colors[red].500", "#f00"), ("backgroundColor.red.500", "#f00"), ("fontSize.sm", "9px"), ("spacing[2.5]", "0.625rem"), ("fontSize.xs.1.lineHeight", "1rem"), ("blur.sm", "4px"), ("blur", "8px")]
+    for (path, want) in value { assert theme.old_value(path).unwrap_or("") == want }
+    assert theme.old_value("colors.red.500 / 50%").unwrap_or("") == "color-mix(in oklab, #f00 50%, transparent)"
+    for path in ["colors.red", "colors.blue.500", "nope", "spacing.99"] { assert theme.old_value(path).is_none() }
+}
