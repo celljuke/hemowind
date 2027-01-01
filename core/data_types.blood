@@ -1,0 +1,108 @@
+namespace hemowind
+
+/// Guesses what an arbitrary value is, such as the `#08c` in `bg-[#08c]`. Returns the first of `types`
+/// that fits, or an empty string. A `var()` could be anything, so it fits none.
+priv fn infer_type(value: str, types: str) -> str {
+    if value.starts_with("var(") { return "" }
+    for kind in types.split(" ") { if is_type(value, kind) { return kind.clone() } }
+    ""
+}
+
+/// The type that the class name gives, as in `bg-[length:10px]`, or else the guess.
+priv fn type_of(argument: Argument, types: str) -> str {
+    if argument.data_type is .Some(kind) { kind.clone() } else { infer_type(argument.text, types) }
+}
+
+priv fn is_type(value: str, kind: str) -> bool {
+    match kind {
+        "color" => is_color(value)
+        "length" => is_length(value)
+        "percentage" => is_number_with(value, "%") || calls_math(value)
+        "number" => is_number_with(value, "") || calls_math(value)
+        "angle" => ["deg", "rad", "grad", "turn"].to_vec().any { unit => is_number_with(value, unit) }
+        "url" => is_url(value)
+        "image" => is_image(value)
+        "position" => is_position(value)
+        "bg-size" => is_background_size(value)
+        "line-width" => segment(value, ' ').all { part => is_length(part) || is_type(part, "number") || part == "thin" || part == "medium" || part == "thick" }
+        "generic-name" => is_listed(value, " serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded math emoji fangsong ")
+        "family-name" => is_family_name(value)
+        "absolute-size" => is_listed(value, " xx-small x-small small medium large x-large xx-large xxx-large ")
+        "relative-size" => value == "larger" || value == "smaller"
+        _ => false
+    }
+}
+
+priv fn is_listed(value: str, words: str) -> bool { !value.is_empty() && !value.contains(" ") && words.contains(" $value ") }
+
+priv fn calls_math(value: str) -> bool {
+    for name in MATH_FUNCTIONS { if value.contains("$name(") { return true } }
+    false
+}
+
+priv fn is_number_with(value: str, unit: str) -> bool {
+    let end = number_end(value, 0)
+    end > 0 && value[end..value.len()] == unit
+}
+
+priv fn is_length(value: str) -> bool {
+    let end = number_end(value, 0)
+    if end > 0 && is_listed(value[end..value.len()], LENGTH_UNITS) { return true }
+    std.text.ascii_lower_str(value).starts_with("--spacing(") || calls_math(value)
+}
+
+priv fn is_url(value: str) -> bool { value.starts_with("url(") && value.ends_with(")") && !value.contains("\n") }
+
+priv fn is_image(value: str) -> bool {
+    let count: u64 = 0
+    for part in segment(value, ',') {
+        if part.starts_with("var(") { continue }
+        let gradient = if part.starts_with("repeating-") { part[10..part.len()].clone() } else { part.clone() }
+        let found = is_url(part) || ["conic-gradient(", "linear-gradient(", "radial-gradient("].to_vec().any { name => gradient.starts_with(name) }
+            || ["element(", "image(", "cross-fade(", "image-set("].to_vec().any { name => part.starts_with(name) }
+        if !found { return false }
+        count = count + 1
+    }
+    count > 0
+}
+
+priv fn is_position(value: str) -> bool {
+    let count: u64 = 0
+    for part in segment(value, ' ') {
+        if is_listed(part, " center top right bottom left ") || (!part.starts_with("var(") && (is_length(part) || is_type(part, "percentage"))) { count = count + 1 }
+        else if !part.starts_with("var(") { return false }
+    }
+    count > 0
+}
+
+priv fn is_background_size(value: str) -> bool {
+    let count: u64 = 0
+    for size in segment(value, ',') {
+        let parts = segment(size, ' ')
+        if size != "cover" && size != "contain" {
+            if parts.len() > 2 { return false }
+            if !parts.all({ part => part == "auto" || is_length(part) || is_type(part, "percentage") }) { continue }
+        }
+        count = count + 1
+    }
+    count > 0
+}
+
+priv fn is_family_name(value: str) -> bool {
+    let count: u64 = 0
+    for part in segment(value, ',') {
+        if is_digit(at(part, 0)) { return false }
+        if !part.starts_with("var(") { count = count + 1 }
+    }
+    count > 0
+}
+
+priv fn is_color(value: str) -> bool {
+    if value.starts_with("#") || is_named_color(value) { return true }
+    let .Some(paren) = find(value, "(", 0) else { return false }
+    is_listed(std.text.ascii_lower_str(value[0..paren].clone()), " rgb rgba hsl hsla hwb color lab lch oklab oklch light-dark color-mix --alpha ")
+}
+
+priv fn is_named_color(value: str) -> bool { is_listed(std.text.ascii_lower_str(value), NAMED_COLORS) }
+
+priv const NAMED_COLORS: str = " black silver gray white maroon red purple fuchsia green lime olive yellow navy blue teal aqua aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen transparent currentcolor canvas canvastext linktext visitedtext activetext buttonface buttontext buttonborder field fieldtext highlight highlighttext selecteditem selecteditemtext mark marktext graytext accentcolor accentcolortext "

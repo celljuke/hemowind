@@ -24,9 +24,6 @@ insert('export class Utilities {', '\n  log: any[] = []')
 for (const [name, type, kind] of [
   ['functionalUtility', 'UtilityDescription', 'value'],
   ['colorUtility', 'ColorUtilityDescription', 'color'],
-  ['borderSideUtility', 'BorderDescription', 'border'],
-  ['gradientStopUtility', 'GradientStopDescription', 'stop'],
-  ['maskStopUtility', 'MaskStopDescription', 'mask'],
 ]) insert(`function ${name}(classRoot: string, desc: ${type}) {`, ` utilities.log.push({ kind: '${kind}', root: classRoot, desc });`)
 writeFileSync(entry, code)
 
@@ -42,6 +39,8 @@ theme.add('--spacing', '1px', ThemeOptions.INLINE)
 theme.add('--default-border-width', 'BORDER_WIDTH', ThemeOptions.INLINE)
 theme.add('--default-transition-timing-function', 'TIMING', ThemeOptions.INLINE)
 theme.add('--default-transition-duration', 'DURATION', ThemeOptions.INLINE)
+theme.add('--default-ring-width', 'RING_WIDTH', ThemeOptions.INLINE)
+theme.add('--default-ring-color', 'RING_COLOR', ThemeOptions.INLINE)
 theme.add('--scale-VALUE', 'VALUE', ThemeOptions.INLINE)
 let utilities: any = createUtilities(theme)
 registerLegacyUtilities({ theme, utilities } as any)
@@ -106,11 +105,12 @@ test('record', () => {
         root, keys: (desc.themeKeys ?? []).join(' '), negative: !!desc.supportsNegative, fractions: !!desc.supportsFractions,
         without: desc.defaultValue === undefined ? 'THEME' : desc.defaultValue ?? '', ...b ?? { step: 'None', format: '' },
       })
-    } else {
-      out.templates.push([root + ' color', template(desc.color)], [root + ' size', template(desc.width ?? desc.position)])
-      out.other.push(root + ' (' + kind + ')')
     }
   }
+  // The same as what colorUtility() does.
+  known.add('fill')
+  out.colors.push(['fill', '--fill --color'])
+  out.templates.push(['fill *', 'fill:VALUE;'])
   // The older names of some utilities are written in full in the official code, but follow the same pattern.
   for (let [root, newer] of [['flex-shrink', 'shrink'], ['flex-grow', 'grow']]) {
     known.add(root)
@@ -124,6 +124,10 @@ test('record', () => {
     ['scale []', 'scale', { kind: 'arbitrary', value: 'VALUE' }],
     ['transform ()', 'transform', null],
     ['transform *', 'transform', { kind: 'arbitrary', value: 'VALUE' }],
+    ['font weight', 'font', { kind: 'arbitrary', value: 'VALUE', dataType: 'number' }],
+    ...utilities.keys('functional').filter((root: string) => !known.has(root)).flatMap((root: string) => ['color', 'length'].map((dataType) =>
+      [root + (dataType === 'color' ? ' color' : ' size'), root, { kind: 'arbitrary', value: 'VALUE', dataType }])).filter(([, root]: any) =>
+      /^(border|from|via|to|stroke|decoration|outline|ring|inset-ring|ring-offset)(-|$)/.test(root)),
   ] as any[]) out.templates.push([key, text(utilities.get(root).find((u: any) => u.kind === 'functional').compileFn({ value, modifier: null }))])
   writeFileSync(${JSON.stringify(log)}, JSON.stringify(out))
 })

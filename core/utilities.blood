@@ -55,7 +55,9 @@ priv fn known_names(prefix: str) -> Registry {
         if pattern.negative { registry.functionals.insert("-${pattern.root}") }
     }
     for (root, _) in COLORS { registry.functionals.insert(root.clone()) }
-    for root in ["flex", "max-w-screen", "start", "-start", "end", "-end", "scale", "-scale", "rotate", "-rotate", "transform"] { registry.functionals.insert(root.clone()) }
+    for root in ["flex", "max-w-screen", "start", "-start", "end", "-end", "scale", "-scale", "rotate", "-rotate", "transform", "bg", "bg-linear", "-bg-linear", "bg-conic", "-bg-conic", "bg-radial", "text", "font"] { registry.functionals.insert(root.clone()) }
+    for root in BORDERS { registry.functionals.insert(root.clone()) }
+    for root in MIXED { registry.functionals.insert(root.clone()) }
     registry.variants.insert("hover", VariantInfo { kind: .Static, order: 1, compounds: STYLE_RULES })
     registry
 }
@@ -129,6 +131,7 @@ priv fn make_nodes(mut tree: Tree, theme: Theme, tables: Tables, class: Class) -
             let negative = root.starts_with("-")
             let name = if negative { root[1..root.len()].clone() } else { root.clone() }
             if tables.patterns.lookup(name) is .Some(pattern) { return tables.fill_pattern(mut tree, theme, pattern, value, class.modifier, negative) }
+            if mixed(theme, name) is .Some(kind) { return tables.fill_mixed(mut tree, theme, name, kind, value, class.modifier) }
             tables.special(mut tree, theme, name, value, class.modifier, negative)
         }
     }
@@ -145,6 +148,7 @@ fn Tables.fill(tables: Tables, mut tree: Tree, theme: Theme, key: str, value: st
             let text = node.value.clone()
             if text.contains("TIMING") { text = text.replace("TIMING", theme.lookup("", "--default-transition-timing-function").unwrap_or("ease")) }
             if text.contains("DURATION") { text = text.replace("DURATION", theme.lookup("", "--default-transition-duration").unwrap_or("0s")) }
+            if text.contains("RING_COLOR") { text = text.replace("RING_COLOR", theme.value("--default-ring-color").unwrap_or("currentcolor")) }
             // Not the same as an empty value in CSS: `var(--x, )` needs the space.
             tree.all[id].value = if text.is_empty() { " " } else { text.replace("VALUE", value) }
         }
@@ -270,10 +274,16 @@ fn Tables.special(tables: Tables, mut tree: Tree, theme: Theme, root: str, argum
         let .Some(value) = old_inset(theme, a, modifier, negative) else { return .None }
         return .Some([tree.add_declaration("inset-inline-$root", value, false)].to_vec())
     }
+    if root == "bg-linear" || root == "bg-conic" || root == "bg-radial" { return gradient(mut tree, root[3..root.len()], argument, modifier, negative) }
+    if root == "bg" || root == "text" {
+        let .Some(a) = argument else { return .None }
+        return if root == "bg" { background(mut tree, theme, a, modifier) } else { text_utility(mut tree, theme, a, modifier) }
+    }
     if modifier.is_some() { return .None }
     let .Some(a) = argument else { return if root == "transform" { tables.fill(mut tree, theme, "transform ()", "") } else { .None } }
     if root == "transform" { return if a.arbitrary { tables.fill(mut tree, theme, "transform *", a.text) } else { .None } }
 
+    if root == "font" { return tables.font(mut tree, theme, a) }
     let value = a.text.clone()
     if !a.arbitrary {
         let found = theme.lookup(value, "--$root").unwrap_or("")
