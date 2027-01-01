@@ -65,6 +65,13 @@ fn Optimizer.keep(mut state: Optimizer, mut tree: Tree, mut theme: Theme, id: u6
             let name = tree.all[id].name.clone()
             if name == REFERENCE { return }
             let same = Place { in_theme: place.in_theme || name == THEME, ..place }
+            if name == FROM_VARIANT || name == FROM_USER {
+                // [[Flattener]] still needs these two.
+                let copy = tree.add(.Context, name, "")
+                for child in tree.all[id].nodes.clone() { state.keep(mut tree, mut theme, child, copy, same) }
+                if !tree.all[copy].nodes.is_empty() { tree.all[into].nodes.push(copy) }
+                return
+            }
             for child in tree.all[id].nodes.clone() { state.keep(mut tree, mut theme, child, into, same) }
         }
         .AtRoot => {
@@ -102,6 +109,8 @@ fn Optimizer.keep(mut state: Optimizer, mut tree: Tree, mut theme: Theme, id: u6
 
 fn Optimizer.keep_declaration(mut state: Optimizer, mut tree: Tree, mut theme: Theme, id: u64, into: u64, place: Place) {
     let name = tree.all[id].name.clone()
+    // It only sets the place of a rule. See [[property_places]].
+    if name == "--tw-sort" { return }
     let value = tree.all[id].value.clone()
     let in_theme = place.in_theme && name.starts_with("--")
     if in_theme {

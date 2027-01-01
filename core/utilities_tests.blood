@@ -1,0 +1,49 @@
+namespace hemowind
+
+/// Compiles class names and returns the selectors and declarations, one per line.
+priv fn lines(theme: str, classes: [str]) -> Vec<str> fails { Invalid, Missing } {
+    let css = compile(Input { css: "${theme}@tailwind utilities;", candidates: classes.to_vec() })?
+    let found: Vec<str> = Vec.new()
+    for line in css.split("\n") { if line.ends_with("{") || line.ends_with(";") { found.push(line.trim().clone()) } }
+    found
+}
+
+/// Compiles class names and returns the values of the property `p`, in the order they come out.
+priv fn order(classes: [str]) -> str fails { Invalid, Missing } {
+    let values = ""
+    for line in lines("", classes)? { if line.starts_with("p: ") { values = "$values ${line[3..line.len() - 1]}" } }
+    values.trim().clone()
+}
+
+test "puts one declaration in an arbitrary property class" {
+    assert lines("", ["[color:red]"])? == [".\\[color\\:red\\] {", "color: red;"]
+    assert lines("", ["[margin:calc(1px+2px)]!"])?[1] == "margin: calc(1px + 2px) !important;"
+    assert lines("", ["[color]", "[:red]", "[color:red", "[color:}]"])?.is_empty()
+}
+
+test "applies an opacity modifier to the value" {
+    assert lines("", ["[color:red]/50"])?[1] == "color: color-mix(in oklab, red 50%, transparent);"
+    assert lines("@theme{--opacity-half:0.5}", ["[color:red]/half"])?.contains("color: color-mix(in srgb, red 0.5, transparent);")
+    assert lines("", ["[color:red]/07", "[color:red]/0.3", "[color:red]/x"])?.is_empty()
+}
+
+test "applies variants from the inside out" {
+    assert lines("", ["[&_p]:[&:focus]:flex"])?[0] == ".\\[\\&_p\\]\\:\\[\\&\\:focus\\]\\:flex p:focus {"
+    assert lines("", ["[@media_print]:flex"])?[0] == "@media print {"
+    assert lines("", ["[>p]:flex", "nope:flex"])?.is_empty()
+}
+
+test "sorts by variant, then property, then name" {
+    assert order(["[&.b]:[p:3]", "hover:[p:2]", "[&.a]:[p:4]", "[p:1]"])? == "1 2 4 3"
+    let sorted = lines("", ["[z-index:1]", "[width:1px]", "[position:fixed]"])?
+    assert [sorted[1].clone(), sorted[3].clone(), sorted[5].clone()].to_vec() == ["position: fixed;", "z-index: 1;", "width: 1px;"]
+    assert order(["[p:10]", "[p:9]", "[p:b]", "[p:a]"])? == "9 10 a b"
+}
+
+test "ignores a class whose theme value does not exist" {
+    assert lines("", ["[color:theme(--nope)]", "flex"])? == [".flex {", "display: flex;"]
+}
+
+test "needs the prefix when the theme has one" {
+    assert lines("@theme prefix(tw) {}", ["flex", "tw:flex"])? == [".tw\\:flex {", "display: flex;"]
+}

@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "mkdir -p build && blood build hemowind.cli.main -o build/hemowind && blood build hemowind.cabi --target wasm32-unknown-unknown --emit cdylib -o build/hemowind.wasm",
+    "build": "mkdir -p build && blood build hemowind.cli.main -o build/hemowind && blood build hemowind.checks.main -o build/checks && blood build hemowind.cabi --target wasm32-unknown-unknown --emit cdylib -o build/hemowind.wasm",
+    "classes": "node tests/classes.mjs",
     "score": "node tests/score.mjs",
     "record": "node tools/record-cases.mjs"
   },

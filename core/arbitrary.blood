@@ -1,0 +1,144 @@
+namespace hemowind
+
+/// Turns the text inside brackets into CSS: `_` becomes a space, and math operators get spaces.
+/// Returns nothing when the text could end the declaration or the rule around it.
+priv fn decode_arbitrary(text: str) -> Option<str> {
+    if !is_valid_arbitrary(text) { return .None }
+    if !text.contains("(") { return .Some(decode_underscores(text, false)) }
+    .Some(space_operators(print_value(decode_values(parse_value(text)).view_of())))
+}
+
+/// Whether all brackets in `text` match and no `;` is outside them.
+priv fn is_valid_arbitrary(text: str) -> bool {
+    let open: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '\\' { i = i + 1 }
+        else if b == '"' || b == '\'' {
+            let end = string_end(text, i)
+            if end == i { return open.is_empty() }
+            i = end
+        }
+        else if b == '(' { open.push(')') }
+        else if b == '[' { open.push(']') }
+        else if b == ')' || b == ']' || b == '}' {
+            if open.is_empty() { return false }
+            // An opening `{` is not tracked, so a `}` is fine as long as it is inside something.
+            if b == open[open.len() - 1] { open.truncate(open.len() - 1) } else if b != '}' { return false }
+        }
+        else if b == ';' && open.is_empty() { return false }
+        i = i + 1
+    }
+    open.is_empty()
+}
+
+/// Replaces `_` with a space and `\_` with `_`. Keeps a plain `_` when `keep` is set.
+priv fn decode_underscores(text: str, keep: bool) -> str {
+    if !text.contains("_") { return text.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '\\' && at(text, i + 1) == '_' {
+            out.push_byte('_')
+            i = i + 1
+        }
+        else if b == '_' && !keep { out.push_byte(' ') }
+        else { out.push_byte(b) }
+        i = i + 1
+    }
+    (move out).into_str_lossy()
+}
+
+/// Decodes underscores everywhere but in URLs and in the names of variables.
+priv fn decode_values(move values: Vec<Value>) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    for value in move values {
+        match move value {
+            .Word(text) => out.push(.Word(decode_underscores(text, false)))
+            .Separator(text) => out.push(.Separator(decode_underscores(text, false)))
+            .Function { name, args } => {
+                if name == "url" || name.ends_with("_url") {
+                    out.push(.Function { name: decode_underscores(name, false), args: move args })
+                    continue
+                }
+                let names = name == "var" || name.ends_with("_var") || name == "theme" || name.ends_with("_theme")
+                let variable: Option<str> = .None
+                if names && args.len() > 0 && args[0] is .Word(word) { variable = .Some(decode_underscores(word, true)) }
+                let inner = decode_values(move args)
+                if variable is .Some(word) { inner[0] = .Word(word.clone()) }
+                out.push(.Function { name: decode_underscores(name, false), args: move inner })
+            }
+        }
+    }
+    out
+}
+
+priv const MATH_FUNCTIONS: [str; 19] = [
+    "calc", "min", "max", "clamp", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow",
+    "sqrt", "hypot", "log", "exp", "round",
+]
+
+/// Puts spaces around the operators in math functions: `calc(1px+2px)` becomes `calc(1px + 2px)`.
+priv fn space_operators(text: str) -> str {
+    let any = false
+    for name in MATH_FUNCTIONS { if text.contains(name) { any = true } }
+    if !any { return text.clone() }
+
+    let out = std.bytes.Bytes.new()
+    // For each open parenthesis, whether it is inside a math function.
+    let math: Vec<bool> = Vec.new()
+    // Whether the last byte, and the one before it, belong to a number with its unit.
+    let in_number = false
+    let was_in_number = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let digit = is_digit(b)
+        let letter = std.text.ascii_lower(b) >= 'a' && std.text.ascii_lower(b) <= 'z'
+        was_in_number = in_number
+        in_number = digit || (in_number && (b == '%' || letter))
+        let formats = !math.is_empty() && math[math.len() - 1]
+
+        if b == '(' {
+            out.push_byte(b)
+            let start = i
+            while start > 0 && (is_digit(text.byte(start - 1)) || (text.byte(start - 1) >= 'a' && text.byte(start - 1) <= 'z')) { start = start - 1 }
+            let name = text[start..i].clone()
+            let known = false
+            for candidate in MATH_FUNCTIONS { if candidate == name { known = true } }
+            math.push(known || (formats && name.is_empty()))
+        }
+        else if b == ')' {
+            out.push_byte(b)
+            if !math.is_empty() { math.truncate(math.len() - 1) }
+        }
+        else if !formats { out.push_byte(b) }
+        else if b == ',' { out.push_str(", ") }
+        else if b == ' ' { if out.is_empty() || out.byte(out.len() - 1) != ' ' { out.push_byte(b) } }
+        else if b == '+' || b == '-' || b == '*' || b == '/' {
+            let end = out.len()
+            while end > 0 && is_space(out.byte(end - 1)) { end = end - 1 }
+            let before: u8 = if end > 0 { out.byte(end - 1) } else { 0 }
+            let second: u8 = if end > 1 { out.byte(end - 2) } else { 0 }
+            let next = at(text, i + 1)
+            // The sign in `1e-3`, and a sign after another operator or at the start.
+            let is_sign = (std.text.ascii_lower(before) == 'e' && is_digit(second)) || is_any(before, "+-*/(,")
+            if is_sign { out.push_byte(b) }
+            else if i > 0 && text.byte(i - 1) == ' ' {
+                out.push_byte(b)
+                out.push_byte(' ')
+            }
+            else if is_digit(before) || is_digit(next) || before == ')' || is_any(next, "(+-*/") || was_in_number {
+                out.push_byte(' ')
+                out.push_byte(b)
+                out.push_byte(' ')
+            }
+            else { out.push_byte(b) }
+        }
+        else { out.push_byte(b) }
+    }
+    (move out).into_str_lossy()
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }

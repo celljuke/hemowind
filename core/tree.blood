@@ -9,7 +9,7 @@ namespace hemowind
     Declaration,
     /// `value` is the text between `/*` and `*/`.
     Comment,
-    /// Prints nothing. `name` says what is special about the nodes inside: [[THEME]], [[REFERENCE]] or nothing.
+    /// Prints nothing. `name` says what is special about the nodes inside: one of the names below, or nothing.
     Context,
     /// Holds nodes that print at the end of the stylesheet, outside any rule.
     AtRoot,
@@ -19,6 +19,10 @@ namespace hemowind
 priv const THEME: str = "theme"
 /// Marks nodes that are read but never printed.
 priv const REFERENCE: str = "reference"
+/// Marks the rules that a variant makes, when one of them is an `@scope`.
+priv const FROM_VARIANT: str = "variant"
+/// Marks what the variant goes around.
+priv const FROM_USER: str = "user"
 
 priv struct Node { kind: Kind, name: str, value: str, important: bool, nodes: Vec<u64> }
 

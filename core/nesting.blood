@@ -21,12 +21,14 @@ priv struct Flattener {
     repeats: Set<u64>,
     /// The nodes that have an `@scope` somewhere inside.
     scoped: Set<u64>,
+    /// Whether the nodes being visited were made by a variant, and not by the user.
+    from_variant: bool,
 }
 
 /// Flattens the nodes inside `top` and returns a context with the result.
 priv fn flatten(mut tree: Tree, top: u64) -> u64 {
     let out = tree.add(.Context, "", "")
-    let state = Flattener { out, rules: Vec.new(), at_rules: Vec.new(), target: .None, properties: Set.new(), repeats: Set.new(), scoped: Set.new() }
+    let state = Flattener { out, rules: Vec.new(), at_rules: Vec.new(), target: .None, properties: Set.new(), repeats: Set.new(), scoped: Set.new(), from_variant: false }
     find_scopes(tree, top, mut state.scoped)
     for child in tree.all[top].nodes.clone() { state.visit(mut tree, child) }
     for id in state.repeats.items_view() { drop_repeats(mut tree, id) }
@@ -81,7 +83,13 @@ priv fn Flattener.visit(mut state: Flattener, mut tree: Tree, id: u64) {
         .Rule => state.visit_rule(mut tree, id)
         .AtRule => state.visit_at_rule(mut tree, id)
         .Declaration | .Comment => { if !state.in_dead_rule() { state.emit(mut tree, id) } }
-        .Context | .AtRoot => state.visit_children(mut tree, id)
+        .Context | .AtRoot => {
+            let before = state.from_variant
+            if tree.all[id].name == FROM_VARIANT { state.from_variant = true }
+            if tree.all[id].name == FROM_USER { state.from_variant = false }
+            state.visit_children(mut tree, id)
+            state.from_variant = before
+        }
     }
 }
 
@@ -140,7 +148,7 @@ priv fn Flattener.visit_at_rule(mut state: Flattener, mut tree: Tree, id: u64) {
     let params = tree.all[id].value.clone()
     if name == "@scope" {
         wrap_scope_declarations(mut tree, id)
-        if params.contains("&") || !state.rules.is_empty() {
+        if params.contains("&") || (!state.from_variant && !state.rules.is_empty()) {
             let (resolved, used_parent, matches) = state.resolve_scope(params)
             if !matches { return }
             if used_parent {
@@ -170,6 +178,7 @@ priv fn wrap_scope_declarations(mut tree: Tree, id: u64) {
     let group: Option<u64> = .None
     for child in tree.all[id].nodes.clone() {
         let kind = tree.all[child].kind
+        if kind == .Context { wrap_scope_declarations(mut tree, child) }
         if kind != .Declaration && kind != .Comment {
             group = .None
             nodes.push(child)
@@ -188,6 +197,9 @@ priv fn wrap_scope_declarations(mut tree: Tree, id: u64) {
 
 /// Resolves the selectors of `@scope (start) to (end)`. Returns the new text, whether `start` now
 /// includes the selector of the rule around it, and whether the scope can match anything.
+///
+/// A scope from a variant keeps its own selectors, and the class goes inside it. For any other scope,
+/// `start` is relative to the rule around it, like the selector of a nested rule.
 priv fn Flattener.resolve_scope(state: Flattener, params: str) -> (str, bool, bool) {
     let groups: Vec<Value> = Vec.new()
     let in_end = false
@@ -201,12 +213,14 @@ priv fn Flattener.resolve_scope(state: Flattener, params: str) -> (str, bool, bo
             }
             .Function { name, args } if name.is_empty() => {
                 let selector = print_value(args.view_of())
-                if !in_end && !state.rules.is_empty() {
+                if !in_end && !state.from_variant && !state.rules.is_empty() {
                     let parent = state.rules[state.rules.len() - 1].selector.clone()
                     selector = std.text.join(segment(selector, ',').map { part => nest_selector(part.trim(), parent) }, ", ")
                     used_parent = true
                 } else if selector.contains("&") {
-                    selector = nest_selector(selector, if in_end { ":where(:scope)" } else { ":scope" })
+                    let parent = if in_end { ":where(:scope)" } else if state.rules.is_empty() { ":scope" } else { state.rules[state.rules.len() - 1].selector.clone() }
+                    selector = nest_selector(selector, parent)
+                    if !in_end && !state.rules.is_empty() { used_parent = true }
                 }
                 if !in_end { start = selector.clone() }
                 let inner: Vec<Value> = Vec.new()

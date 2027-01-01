@@ -1,0 +1,86 @@
+namespace hemowind
+
+/// Puts what is inside `rule` into the rules that `variant` makes. Returns false when the variant
+/// cannot be used this way.
+priv fn apply_variant(mut tree: Tree, rule: u64, variant: Variant) -> bool {
+    let inner = tree.all[rule].nodes.clone()
+    match variant {
+        .Arbitrary { selector, relative } => {
+            // `[>p]:` only means something inside another variant, such as `has-[>p]:`.
+            if relative { return false }
+            let made = tree.add_rule(selector)
+            if tree.is_at_rule(made, "@scope") {
+                let content = tree.add_context(FROM_USER, move inner)
+                tree.all[made].nodes = [content].to_vec()
+                made = tree.add_context(FROM_VARIANT, [made].to_vec())
+            } else { tree.all[made].nodes = move inner }
+            tree.all[rule].nodes = [made].to_vec()
+            true
+        }
+        .Static { root } if root == "hover" => {
+            let media = tree.add(.AtRule, "@media", "(hover: hover)")
+            tree.all[media].nodes = move inner
+            let hover = tree.add(.Rule, "", "&:hover")
+            tree.all[hover].nodes.push(media)
+            tree.all[rule].nodes = [hover].to_vec()
+            true
+        }
+        _ => false
+    }
+}
+
+/// The order of two variants. Arbitrary variants come last.
+priv fn compare_variants(a: Variant, b: Variant, registry: Registry) -> std.Ordering {
+    match (a, b) {
+        (.Arbitrary { selector: x, .. }, .Arbitrary { selector: y, .. }) => { return x.cmp(y) }
+        (.Arbitrary { .. }, _) => { return .Greater }
+        (_, .Arbitrary { .. }) => { return .Less }
+        _ => { }
+    }
+    let order = registered_order(a, registry).cmp(registered_order(b, registry))
+    if order != .Equal { return order }
+    match (a, b) {
+        (.Compound { modifier: m, variant: x, .. }, .Compound { modifier: n, variant: y, .. }) => {
+            let inner = compare_variants(x.view(), y.view(), registry)
+            if inner != .Equal { return inner }
+            let .Some(left) = m else { return if n.is_none() { .Equal } else { .Less } }
+            let .Some(right) = n else { return .Greater }
+            left.text.cmp(right.text)
+        }
+        (.Functional { root: r, value: v, .. }, .Functional { root: s, value: w, .. }) => if r != s { r.cmp(s) } else { compare_arguments(v, w) }
+        _ => root_of(a).cmp(root_of(b))
+    }
+}
+
+/// Nothing comes before something, and a plain value comes before an arbitrary one.
+priv fn compare_arguments(a: Option<Argument>, b: Option<Argument>) -> std.Ordering {
+    let .Some(x) = a else { return if b.is_none() { .Equal } else { .Less } }
+    let .Some(y) = b else { return .Greater }
+    if x.arbitrary != y.arbitrary { return if x.arbitrary { .Greater } else { .Less } }
+    x.text.cmp(y.text)
+}
+
+priv fn root_of(variant: Variant) -> str {
+    match variant {
+        .Arbitrary { .. } => ""
+        .Static { root } | .Functional { root, .. } | .Compound { root, .. } => root.clone()
+    }
+}
+
+priv fn registered_order(variant: Variant, registry: Registry) -> u64 {
+    match registry.variants.lookup(root_of(variant)) {
+        .Some(info) => info.order
+        .None => 0
+    }
+}
+
+/// How many kinds of variant in `sorted` come before `variant`.
+priv fn variant_place(sorted: Vec<Variant>, variant: Variant, registry: Registry) -> u64 {
+    let low: u64 = 0
+    let high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if compare_variants(sorted[middle], variant, registry) == .Less { low = middle + 1 } else { high = middle }
+    }
+    low
+}
