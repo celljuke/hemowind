@@ -1,0 +1,191 @@
+namespace hemowind
+
+/// Utilities that take a color or a size under one name: `border-red-500` and `border-2`.
+priv struct Mixed {
+    /// What an arbitrary value can be.
+    types: str,
+    /// Those of `types` that are a size.
+    sizes: str,
+    color_keys: str,
+    size_keys: str,
+    /// What to write after a plain number.
+    unit: str,
+    /// Whether a theme size wins over a theme color with the same name.
+    size_first: bool = false,
+    /// The size when there is no value. Without this, it has to have one.
+    without: Option<str> = .None,
+}
+
+priv const BORDERS: [str; 11] = ["border", "border-x", "border-y", "border-s", "border-e", "border-bs", "border-be", "border-t", "border-r", "border-b", "border-l"]
+priv const MIXED: [str; 9] = ["from", "via", "to", "stroke", "decoration", "outline", "ring", "inset-ring", "ring-offset"]
+
+priv fn mixed(theme: Theme, root: str) -> Option<Mixed> {
+    let known = match root {
+        "from" | "via" | "to" => Mixed { types: "color length percentage", sizes: " length percentage ", color_keys: "--background-color --color", size_keys: "--gradient-color-stop-positions", unit: "%" }
+        "stroke" => Mixed { types: "color number length percentage", sizes: " number length percentage ", color_keys: "--stroke --color", size_keys: "--stroke-width", unit: "" }
+        "decoration" => Mixed { types: "color length percentage", sizes: " length percentage ", color_keys: "--text-decoration-color --color", size_keys: "--text-decoration-thickness", unit: "px", size_first: true }
+        "outline" => Mixed { types: "color length number percentage", sizes: " length number percentage ", color_keys: "--outline-color --color", size_keys: "--outline-width", unit: "px", without: .Some(theme.value("--default-outline-width").unwrap_or("1px")) }
+        "ring" => Mixed { types: "color length", sizes: " length ", color_keys: "--ring-color --color", size_keys: "--ring-width", unit: "px", without: .Some(theme.value("--default-ring-width").unwrap_or("1px")) }
+        "inset-ring" => Mixed { types: "color length", sizes: " length ", color_keys: "--ring-color --color", size_keys: "--ring-width", unit: "px", without: .Some("1px") }
+        "ring-offset" => Mixed { types: "color length", sizes: " length ", color_keys: "--ring-offset-color --color", size_keys: "--ring-offset-width", unit: "px", size_first: true }
+        _ => {
+            if root != "border" && !is_listed(root, " border-x border-y border-s border-e border-bs border-be border-t border-r border-b border-l ") { return .None }
+            Mixed { types: "color line-width length", sizes: " line-width length ", color_keys: "--border-color --color", size_keys: "--border-width", unit: "px", without: .Some(theme.value("--default-border-width").unwrap_or("1px")) }
+        }
+    }
+    .Some(known)
+}
+
+fn Tables.fill_mixed(tables: Tables, mut tree: Tree, theme: Theme, root: str, kind: Mixed, argument: Option<Argument>, modifier: Option<Argument>) -> Option<Vec<u64>> {
+    let size = "$root size"
+    let .Some(a) = argument else {
+        let .Some(width) = kind.without else { return .None }
+        return if modifier.is_some() { .None } else { tables.fill(mut tree, theme, size, width) }
+    }
+    if a.arbitrary {
+        if is_listed(type_of(a, kind.types), kind.sizes) { return if modifier.is_some() { .None } else { tables.fill(mut tree, theme, size, a.text) } }
+    } else if kind.size_first && mixed_size(theme, kind, a.text) is .Some(width) {
+        return if modifier.is_some() { .None } else { tables.fill(mut tree, theme, size, width) }
+    }
+    if color_value(theme, a, modifier, kind.color_keys) is .Some(color) { return tables.fill(mut tree, theme, "$root color", color) }
+    if a.arbitrary || modifier.is_some() { return .None }
+    let .Some(width) = mixed_size(theme, kind, a.text) else { return .None }
+    tables.fill(mut tree, theme, size, width)
+}
+
+priv fn mixed_size(theme: Theme, kind: Mixed, text: str) -> Option<str> {
+    if theme.lookup(text, kind.size_keys) is .Some(value) && !value.is_empty() { return .Some(value) }
+    // Gradient positions have their `%` in the class name.
+    if kind.unit == "%" { return if text.ends_with("%") && is_whole(text[0..text.len() - 1]) { .Some(text.clone()) } else { .None } }
+    if is_whole(text) { .Some("$text${kind.unit}") } else { .None }
+}
+
+/// `bg-red-500`, `bg-[url(a.png)]`.
+priv fn background(mut tree: Tree, theme: Theme, argument: Argument, modifier: Option<Argument>) -> Option<Vec<u64>> {
+    if argument.arbitrary {
+        let property = match type_of(argument, "image color percentage position bg-size length url") {
+            "percentage" | "position" => "background-position"
+            "bg-size" | "length" | "size" => "background-size"
+            "image" | "url" => "background-image"
+            _ => ""
+        }
+        if !property.is_empty() { return if modifier.is_some() { .None } else { one(mut tree, property, argument.text) } }
+    }
+    if color_value(theme, argument, modifier, "--background-color --color") is .Some(color) { return one(mut tree, "background-color", color) }
+    if argument.arbitrary || modifier.is_some() { return .None }
+    let image = theme.lookup(argument.text, "--background-image").unwrap_or("")
+    if image.is_empty() { .None } else { one(mut tree, "background-image", image) }
+}
+
+priv fn one(mut tree: Tree, property: str, value: str) -> Option<Vec<u64>> { .Some([tree.add_declaration(property, value, false)].to_vec()) }
+
+/// `bg-linear-45`, `bg-conic` and `bg-radial`. `shape` is the part after `bg-`.
+priv fn gradient(mut tree: Tree, shape: str, argument: Option<Argument>, modifier: Option<Argument>, negative: bool) -> Option<Vec<u64>> {
+    let stops = "$shape-gradient(var(--tw-gradient-stops))"
+    let method = interpolation(modifier)
+    let .Some(a) = argument else {
+        if shape == "linear" { return .None }
+        return .Some([tree.add_declaration("--tw-gradient-position", method, false), tree.add_declaration("background-image", stops, false)].to_vec())
+    }
+    let value = a.text.clone()
+    if a.arbitrary {
+        if modifier.is_some() { return .None }
+        if shape == "linear" && negative {
+            if type_of(a, "angle") != "angle" { return .None }
+            value = "calc($value * -1)"
+        }
+        return .Some([
+            tree.add_declaration("--tw-gradient-position", value, false),
+            tree.add_declaration("background-image", "$shape-gradient(var(--tw-gradient-stops,$value))", false),
+        ].to_vec())
+    }
+    if shape == "radial" { return .None }
+    let angle = if !is_whole(value) { "" } else if negative { "calc(${value}deg * -1)" } else { "${value}deg" }
+    if shape == "conic" {
+        if angle.is_empty() { return .None }
+        return .Some([tree.add_declaration("--tw-gradient-position", "from $angle $method", false), tree.add_declaration("background-image", stops, false)].to_vec())
+    }
+    if angle.is_empty() && !negative {
+        angle = match value {
+            "to-t" => "to top"
+            "to-tr" => "to top right"
+            "to-r" => "to right"
+            "to-br" => "to bottom right"
+            "to-b" => "to bottom"
+            "to-bl" => "to bottom left"
+            "to-l" => "to left"
+            "to-tl" => "to top left"
+            _ => ""
+        }
+    }
+    if angle.is_empty() { return .None }
+    let position = tree.add_declaration("--tw-gradient-position", "$angle $method", false)
+    .Some([
+        tree.add_declaration("--tw-gradient-position", angle, false),
+        wrap(mut tree, "@supports", "(background-image: linear-gradient(in lab, red, red))", position),
+        tree.add_declaration("background-image", stops, false),
+    ].to_vec())
+}
+
+/// How a gradient goes from one color to the next: `/oklch` and `/longer`.
+priv fn interpolation(modifier: Option<Argument>) -> str {
+    let .Some(m) = modifier else { return "in oklab" }
+    if m.arbitrary { return m.text.clone() }
+    match m.text {
+        "longer" | "shorter" | "increasing" | "decreasing" => "in oklch ${m.text} hue"
+        _ => "in ${m.text}"
+    }
+}
+
+/// `text-red-500`, `text-sm` and `text-sm/6`.
+priv fn text_utility(mut tree: Tree, theme: Theme, argument: Argument, modifier: Option<Argument>) -> Option<Vec<u64>> {
+    let size = argument.text.clone()
+    let key = ""
+    if argument.arbitrary {
+        if !is_listed(type_of(argument, "color length percentage absolute-size relative-size"), " size length percentage absolute-size relative-size ") {
+            let .Some(color) = with_modifier(theme, size, modifier) else { return .None }
+            return one(mut tree, "color", color)
+        }
+    } else {
+        if color_value(theme, argument, modifier, "--text-color --color") is .Some(color) { return one(mut tree, "color", color) }
+        key = theme.find(size, "--text").unwrap_or("")
+        if key.is_empty() { return .None }
+        size = theme.resolve(key, false).unwrap_or("")
+    }
+    let nodes = [tree.add_declaration("font-size", size, false)].to_vec()
+    if modifier is .Some(m) {
+        let .Some(height) = line_height(theme, m) else { return .None }
+        nodes.push(tree.add_declaration("line-height", height, false))
+    } else if !key.is_empty() {
+        for (property, variable) in [("line-height", "--tw-leading"), ("letter-spacing", "--tw-tracking"), ("font-weight", "--tw-font-weight")] {
+            let value = theme.resolve("$key--$property", false).unwrap_or("")
+            if !value.is_empty() { nodes.push(tree.add_declaration(property, "var($variable, $value)", false)) }
+        }
+    }
+    .Some(nodes)
+}
+
+/// The `6` in `text-sm/6`.
+priv fn line_height(theme: Theme, modifier: Argument) -> Option<str> {
+    if modifier.arbitrary { return .Some(modifier.text.clone()) }
+    if theme.lookup(modifier.text, "--leading") is .Some(value) && !value.is_empty() { return .Some(value) }
+    if is_quarter_step(modifier.text) { return if theme.lookup("", "--spacing").unwrap_or("").is_empty() { .None } else { .Some("--spacing(${modifier.text})") } }
+    if modifier.text == "none" { .Some("1") } else { .None }
+}
+
+/// `font-sans` and `font-bold`.
+fn Tables.font(tables: Tables, mut tree: Tree, theme: Theme, argument: Argument) -> Option<Vec<u64>> {
+    if argument.arbitrary {
+        let kind = type_of(argument, "number generic-name family-name")
+        return if kind == "generic-name" || kind == "family-name" { one(mut tree, "font-family", argument.text) } else { tables.fill(mut tree, theme, "font weight", argument.text) }
+    }
+    if theme.find(argument.text, "--font") is .Some(key) {
+        let nodes = [tree.add_declaration("font-family", theme.resolve(key, false).unwrap_or(""), false)].to_vec()
+        for property in ["font-feature-settings", "font-variation-settings"] {
+            if theme.resolve("$key--$property", false) is .Some(value) { nodes.push(tree.add_declaration(property, value, false)) }
+        }
+        return .Some(nodes)
+    }
+    let weight = theme.lookup(argument.text, "--font-weight").unwrap_or("")
+    if weight.is_empty() { .None } else { tables.fill(mut tree, theme, "font weight", weight) }
+}

@@ -1,0 +1,38 @@
+namespace hemowind
+
+priv fn guess(value: str) -> str {
+    infer_type(value, "image color percentage position bg-size line-width length url number angle generic-name absolute-size family-name")
+}
+
+test "guesses what an arbitrary value is" {
+    let cases = [
+        ("#08c", "color"), ("RED", "color"), ("rgb(0 0 0)", "color"), ("10%", "percentage"), ("left 10px", "position"),
+        ("cover", "bg-size"), ("auto 10px", "bg-size"), ("1px thin", "line-width"), ("url(a.png)", "image"), ("linear-gradient(red, blue)", "image"),
+        ("45deg", "angle"), ("serif", "generic-name"), ("Open Sans", "family-name"), ("var(--x)", ""), ("2nd Font", ""),
+    ]
+    for (value, kind) in cases { assert "$value ${guess(value)}" == "$value $kind" }
+}
+
+test "tells colors and sizes apart" {
+    assert css("border-[red]")? == "border-color: red;"
+    assert css("border-[3px]")?.contains("border-width: 3px;")
+    assert css("border-[length:var(--x)]")?.contains("border-width: var(--x);")
+    assert css("border-[var(--x)]")? == "border-color: var(--x);"
+    assert css("stroke-2")? == "stroke-width: 2;"
+    assert css("decoration-current/50")? == "text-decoration-color: currentcolor; text-decoration-color: color-mix(in oklab, currentcolor 50%, transparent);"
+    for name in ["border-2/50", "border-[3px]/50", "stroke-x", "bg-2", "text-2"] { assert css(name)? == "" }
+}
+
+test "reads the parts of a theme font size" {
+    let theme = "@theme inline{--spacing:4px;--text-a:9px;--text-a--line-height:2;--text-a--font-weight:3}"
+    let found = lines(theme, ["text-a"])?
+    assert found.contains("font-size: 9px;") && found.contains("line-height: var(--tw-leading, 2);") && found.contains("font-weight: var(--tw-font-weight, 3);")
+    assert lines(theme, ["text-a/3"])?.contains("line-height: calc(4px * 3);")
+    assert lines(theme, ["text-a/x"])?.is_empty()
+}
+
+test "makes gradients" {
+    assert css("bg-linear-to-r/oklch")? == "--tw-gradient-position: to right; --tw-gradient-position: to right in oklch; background-image: linear-gradient(var(--tw-gradient-stops));"
+    assert css("-bg-conic-45/longer")? == "--tw-gradient-position: from calc(45deg * -1) in oklch longer hue; background-image: conic-gradient(var(--tw-gradient-stops));"
+    assert css("-bg-linear-[to_left]")? == ""
+}
