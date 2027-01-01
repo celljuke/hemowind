@@ -32,7 +32,7 @@ pub fn find_files(sources: [hemowind.Source], cwd: str) -> Vec<str> needs { std.
         }
         walk.levels = Vec.new()
         for i in 0..parents.len() { walk.levels.push(walk.read_level(parents[parents.len() - 1 - i])) }
-        let real: Option<str> = try std.sys.Fs.resolve(root)
+        let real: Option<str> = resolve(root)
         walk.search(root, real ?? root.clone())
     }
     let found = walk.found.items_view().to_vec()
@@ -66,7 +66,7 @@ fn Walk.read_level(walk: Walk, folder: str) -> Level needs { std.sys.Fs } {
 
 /// Adds the files in `folder`. `real` is its path without links.
 fn Walk.search(mut walk: Walk, folder: str, real: str) needs { std.sys.Fs } {
-    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(to_system(folder))
     let .Some(names) = listed else { return }
     walk.levels.push(walk.read_level(folder))
     walk.around.push(real.clone())
@@ -75,9 +75,9 @@ fn Walk.search(mut walk: Walk, folder: str, real: str) needs { std.sys.Fs } {
         let kind = name.kind
         let place = join(real, name.name)
         if kind == .Symlink {
-            let target: Option<str> = try std.sys.Fs.resolve(path)
+            let target: Option<str> = resolve(path)
             let .Some(target) = target else { continue }
-            let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(target)
+            let stat: Option<std.sys.Stat> = stat(target)
             let .Some(stat) = stat else { continue }
             kind = stat.kind
             // A link to a folder around it would never end.
@@ -134,20 +134,20 @@ fn Walk.is_wanted(walk: Walk, path: str) -> bool {
 
 priv fn read_rules(folder: str, name: str, root: str) -> Rules needs { std.sys.Fs } {
     let rules = Rules { root: root.clone() }
-    let text: Option<Vec<u8>> = try std.sys.Fs.read(join(folder, name))
+    let text: Option<Vec<u8>> = read(join(folder, name))
     if text is .Some(text) { rules.add_lines(std.text.from_utf8_lossy(text)) }
     rules
 }
 
 priv fn exists(path: str) -> bool needs { std.sys.Fs } {
-    let found: Option<bool> = try std.sys.Fs.exists(path)
+    let found: Option<bool> = try std.sys.Fs.exists(to_system(path))
     found ?? false
 }
 
 /// Whether there is a folder at `path`, or a link to one.
 pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
-    let real: Option<str> = try std.sys.Fs.resolve(path)
+    let real: Option<str> = resolve(path)
     let .Some(real) = real else { return false }
-    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(real)
+    let stat: Option<std.sys.Stat> = stat(real)
     stat is .Some(stat) && stat.kind == .Dir
 }
