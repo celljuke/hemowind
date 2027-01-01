@@ -1,0 +1,8 @@
+/// WebAssembly and C entry points.
+Package {
+    name: "hemowind.cabi"
+    src: "."
+    caps: []
+    deps: [Dep { name: "hemowind" }]
+    ffi: Ffi { symbols: ["hemowind_*"] }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "hemowind-dev",
+  "private": true,
+  "type": "module",
+  "scripts": { "compare": "node tests/compare.mjs" },
+  "devDependencies": { "tailwindcss": "4.3.5" }
+}

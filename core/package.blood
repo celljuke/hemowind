@@ -1,0 +1,2 @@
+/// The compiler core: text in, CSS out. It has no access to files or the network.
+Package { name: "hemowind", src: ".", caps: [] }

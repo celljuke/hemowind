@@ -1,0 +1,9 @@
+namespace hemowind
+
+test "renders each known class once" {
+    assert compile("<div class=\"flex flex nope\">") == ".flex {\n  display: flex;\n}\n"
+}
+
+test "ignores text with no known classes" {
+    assert compile("<p>hello</p>") == ""
+}

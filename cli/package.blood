@@ -1,0 +1,1 @@
+Package { name: "hemowind.cli", src: ".", entry: "hemowind.cli.main", deps: [Dep { name: "hemowind" }] }

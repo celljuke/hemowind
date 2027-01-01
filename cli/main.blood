@@ -1,0 +1,10 @@
+namespace hemowind.cli
+
+/// Reads one file, or standard input, and prints CSS.
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let source = if args.len() > 0 { std.sys.Fs.read_text(args[0])? } else { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
+        std.sys.Stdio.write_out(hemowind.compile(source))?
+    }
+}
