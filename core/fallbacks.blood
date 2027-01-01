@@ -1,0 +1,176 @@
+namespace hemowind
+
+/// Extra CSS for browsers that lack a feature. Tailwind calls these polyfills.
+@derive(Copy, std.Json) pub struct Fallbacks {
+    /// Set the initial values of `@property` rules for browsers that do not support them.
+    properties: bool = true,
+    /// Put a plain color before each `color-mix()` that reads a theme variable.
+    color_mix: bool = true,
+}
+
+fn Optimizer.add_initial_value(mut state: Optimizer, mut tree: Tree, id: u64, name: str) {
+    let value = "initial"
+    let inherits = false
+    for child in tree.all[id].nodes {
+        let node = tree.all[child]
+        if node.kind != .Declaration { continue }
+        if node.name == "initial-value" { value = node.value.clone() }
+        if node.name == "inherits" { inherits = node.value == "true" }
+    }
+    let declaration = tree.add_declaration(name, value, false)
+    if inherits { state.inherited.push(declaration) } else { state.own.push(declaration) }
+}
+
+/// Sets the initial values in a layer that comes before all others.
+fn Optimizer.add_property_fallbacks(state: Optimizer, mut tree: Tree, out: u64) {
+    if state.inherited.is_empty() && state.own.is_empty() { return }
+    // These two conditions pick out Safari and Firefox versions from before `@property`.
+    let supports = tree.add(.AtRule, "@supports", "((-webkit-hyphens: none) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b))))")
+    if !state.inherited.is_empty() {
+        let rule = tree.add(.Rule, "", ":root, :host")
+        tree.all[rule].nodes = state.inherited.clone()
+        tree.all[supports].nodes.push(rule)
+    }
+    if !state.own.is_empty() {
+        let rule = tree.add(.Rule, "", "*, ::before, ::after, ::backdrop")
+        tree.all[rule].nodes = state.own.clone()
+        tree.all[supports].nodes.push(rule)
+    }
+    let first = tree.add(.AtRule, "@layer", "properties")
+    let nodes: Vec<u64> = Vec.new()
+    let placed = false
+    for child in tree.all[out].nodes {
+        // `@charset` and `@import` only work at the top of a file.
+        if !placed && tree.all[child].kind != .Comment && !tree.is_at_rule(child, "@charset") && !tree.is_at_rule(child, "@import") {
+            nodes.push(first)
+            placed = true
+        }
+        nodes.push(child)
+    }
+    if !placed { nodes.push(first) }
+    nodes.push(wrap(mut tree, "@layer", "properties", supports))
+    tree.all[out].nodes = move nodes
+}
+
+/// Puts a version of `declaration` without `color-mix()` and theme variables before it, and moves
+/// the original into an `@supports`.
+priv fn add_color_fallback(mut tree: Tree, theme: Theme, parent: u64, declaration: u64) {
+    let needed = false
+    let values = replace_mixes(parse_value(tree.all[declaration].value), theme, mut needed)
+    if !needed { return }
+    let node = tree.all[declaration].clone()
+    let plain = tree.add_declaration(node.name, print_value(values.view_of()), node.important)
+    let guarded = wrap(mut tree, "@supports", "(color: color-mix(in lab, red, red))", declaration)
+    let nodes: Vec<u64> = Vec.new()
+    for child in tree.all[parent].nodes {
+        if child == declaration {
+            nodes.push(plain)
+            nodes.push(guarded)
+        } else { nodes.push(child) }
+    }
+    tree.all[parent].nodes = move nodes
+}
+
+priv fn replace_mixes(move values: Vec<Value>, theme: Theme, mut needed: bool) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    for value in move values {
+        match move value {
+            .Function { name, args } => {
+                let first_color = name == "color-mix" && replace_mix(mut args, theme, mut needed)
+                let inner = replace_mixes(move args, theme, mut needed)
+                if first_color { out.append_move(move inner) } else { out.push(.Function { name: move name, args: move inner }) }
+            }
+            other => out.push(move other)
+        }
+    }
+    out
+}
+
+/// Fills in the theme variables in the arguments of `color-mix()`. A mix that has no fixed result,
+/// because a variable is not in the theme or stands for `currentcolor`, keeps only its first color.
+/// Returns whether that happened.
+priv fn replace_mix(mut args: Vec<Value>, theme: Theme, mut needed: bool) -> bool {
+    let text = print_value(args.view_of())
+    if text.contains("/*") {
+        text = strip_comments(text)
+        args = parse_value(text)
+    }
+    let start = std.text.ascii_lower_str(text.trim_start())
+    if !start.starts_with("in") || !is_space(at(start, 2)) { return false }
+    let unknown = false
+    args = fill_variables(args.clone(), theme, mut needed, mut unknown)
+    if unknown {
+        for i in 0..args.len() {
+            if args[i] is .Separator(separator) && separator.contains(",") && i + 1 < args.len() {
+                args = [args[i + 1].clone()].to_vec()
+                return true
+            }
+        }
+        return false
+    }
+    if needed {
+        let first: u64 = 0
+        while first < args.len() && args[first] is .Separator(_) { first = first + 1 }
+        // Old versions of Safari cannot show the result of mixing in the other color spaces.
+        if first + 2 < args.len() && args[first + 2] is .Word(space) && (space == "oklab" || space == "oklch" || space == "lab" || space == "lch") {
+            args[first + 2] = .Word("srgb")
+        }
+    }
+    false
+}
+
+priv fn strip_comments(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while find(text, "/*", i) is .Some(start) && find(text, "*/", start + 2) is .Some(end) {
+        out.push(text[i..start])
+        out.push(" ")
+        i = end + 2
+    }
+    out.push(text[i..text.len()])
+    out
+}
+
+/// Replaces each `var()` with its value from the theme. Sets `needed` when there was one, and
+/// `unknown` when one has no fixed color.
+priv fn fill_variables(move values: Vec<Value>, theme: Theme, mut needed: bool, mut unknown: bool) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    for value in move values {
+        match move value {
+            .Word(word) => {
+                if std.text.ascii_lower_str(word) == "currentcolor" {
+                    needed = true
+                    unknown = true
+                }
+                out.push(.Word(move word))
+            }
+            .Function { name, args } => {
+                if name == "var" && args.len() > 0 && args[0] is .Word(variable) {
+                    needed = true
+                    if fixed_color(theme, variable) is .Some(color) {
+                        out.push(.Word(move color))
+                        continue
+                    }
+                    unknown = true
+                }
+                out.push(.Function { name: move name, args: fill_variables(move args, theme, mut needed, mut unknown) })
+            }
+            other => out.push(move other)
+        }
+    }
+    out
+}
+
+/// The value of a theme variable, followed through other variables.
+priv fn fixed_color(theme: Theme, variable: str) -> Option<str> {
+    let seen: Set<str> = Set.new()
+    let name = variable.clone()
+    while seen.insert(name.clone()) {
+        let .Some(value) = theme.value(name) else { return .None }
+        if value.is_empty() || std.text.ascii_lower_str(value) == "currentcolor" { return .None }
+        if !value.starts_with("var(") { return .Some(value) }
+        let parsed = parse_value(value)
+        if parsed[0] is .Function { args, .. } && args.len() > 0 && args[0] is .Word(next) { name = next.clone() } else { return .None }
+    }
+    .None
+}

@@ -1,12 +1,74 @@
 namespace hemowind
 
-/// Replaces `@tailwind utilities;` in `css` with rules for the class names in `candidates`.
-/// Names that are not utilities are ignored. So far this knows only the utilities in [[known]]
-/// and the `hover:` variant, and copies all other CSS unchanged.
-pub fn compile(css: str, candidates: [str]) -> str {
-    let marker = "@tailwind utilities;"
-    if css.trim() == marker { return utilities(candidates) }
-    css.replace(marker, utilities(candidates))
+/// What to compile.
+@derive(std.Json) pub struct Input {
+    css: str,
+    /// The names that could be classes. Names that are not utilities are ignored.
+    candidates: Vec<str> = Vec.new(),
+    /// The folder of `css`. Its imports start from here.
+    base: str = "",
+    /// The stylesheets that `css` imports, and those that they import.
+    sheets: Vec<Sheet> = Vec.new(),
+    fallbacks: Fallbacks = Fallbacks {},
+}
+
+/// What reading a stylesheet found.
+priv struct Found {
+    theme: Theme,
+    important: bool,
+    /// The rule that takes the place of the first `@theme`.
+    theme_rule: Option<u64>,
+    /// The place of `@tailwind utilities`.
+    utilities: Option<u64>,
+    /// Whether the input used anything that only Tailwind understands.
+    any: bool,
+}
+
+/// Compiles a Tailwind CSS stylesheet to plain CSS. CSS that uses nothing from Tailwind is
+/// returned unchanged.
+///
+/// Fails with [[Missing]] when `sheets` lacks imported stylesheets. Add them and call this again.
+/// Imports inside those can make it fail again.
+///
+/// Only the utilities in [[known]] and the `hover:` variant work so far. A feature that is not
+/// supported yet, such as `@apply`, fails with [[Invalid]] instead of giving wrong CSS.
+pub fn compile(input: Input) -> str fails { Invalid, Missing } {
+    let tree = Tree { all: Vec.new() }
+    let top = read_css(mut tree, input.css)?
+    let missing: Vec<Import> = Vec.new()
+    let imports = resolve_imports(mut tree, top, input.base, input.sheets.view_of(), 0, mut missing)?
+    if !missing.is_empty() { fail Missing { imports: move missing } }
+
+    let found = Found { theme: Theme.new(), important: false, theme_rule: .None, utilities: .None, any: imports }
+    found.read_children(mut tree, top, Scope {})?
+    if found.theme_rule is .Some(rule) { add_theme(mut tree, found.theme, top, rule) }
+    if replace_functions(mut tree, found.theme, top)? { found.any = true }
+    if !found.any { return input.css.clone() }
+
+    if found.utilities is .Some(id) {
+        for name in input.candidates { if name.starts_with("--") { found.theme.mark_used(name) } }
+        let nodes = utilities(mut tree, input.candidates.view_of(), found.theme.prefix, found.important)
+        tree.all[id] = Node { kind: .Context, name: "", value: "", important: false, nodes: move nodes }
+    }
+    let out = optimize(mut tree, mut found.theme, top, input.fallbacks)
+    tree.print(out)
+}
+
+/// Fills `rule` with the theme variables, and puts the animations of the theme at the end.
+priv fn add_theme(mut tree: Tree, theme: Theme, top: u64, rule: u64) {
+    for id in theme.keyframes {
+        let last = tree.add(.AtRoot, "", "")
+        tree.all[last].nodes.push(id)
+        let context = tree.add_context(THEME, [last].to_vec())
+        tree.all[top].nodes.push(context)
+    }
+    let nodes: Vec<u64> = Vec.new()
+    for variable in theme.variables {
+        if variable.removed || (variable.options & IN_REFERENCE) != 0 { continue }
+        nodes.push(tree.add_declaration(escape(theme.prefixed(variable.key)), variable.value, false))
+    }
+    let context = tree.add_context(THEME, move nodes)
+    tree.all[rule].nodes.push(context)
 }
 
 /// Splits text, such as an HTML file, into pieces that could be class names.
@@ -21,36 +83,39 @@ pub fn scan(source: str) -> Vec<str> {
     found
 }
 
+priv fn is_candidate_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == ':'
+}
+
 /// Rules come out in the order of [[known]], with hover rules last.
-priv fn utilities(candidates: [str]) -> str {
-    let base = ""
-    let hover = ""
-    for utility in known() {
-        let (name, body) = utility
-        if contains(candidates, name) { base.push(".$name {\n  $body\n}\n") }
-        if contains(candidates, "hover:$name") {
-            hover.push("  .hover\\:$name:hover {\n    $body\n  }\n")
+priv fn utilities(mut tree: Tree, candidates: [str], prefix: str, important: bool) -> Vec<u64> {
+    let start = if prefix.is_empty() { "" } else { "$prefix:" }
+    let rules: Vec<u64> = Vec.new()
+    for hover in [false, true] {
+        for utility in known() {
+            let (name, property, value) = utility
+            let candidate = if hover { "${start}hover:$name" } else { "$start$name" }
+            if !has(candidates, candidate) { continue }
+            let inner = tree.add_declaration(property, value, important)
+            if hover {
+                inner = wrap(mut tree, "@media", "(hover: hover)", inner)
+                let nested = tree.add(.Rule, "", "&:hover")
+                tree.all[nested].nodes.push(inner)
+                inner = nested
+            }
+            let rule = tree.add(.Rule, "", ".${escape(candidate)}")
+            tree.all[rule].nodes.push(inner)
+            rules.push(rule)
         }
     }
-    if hover.is_empty() { return base }
-    "$base@media (hover: hover) {\n$hover}\n"
+    rules
 }
 
-priv fn known() -> Vec<(str, str)> {
-    [
-        ("block", "display: block;"),
-        ("flex", "display: flex;"),
-        ("hidden", "display: none;"),
-    ].to_vec()
-}
-
-priv fn contains(items: [str], wanted: str) -> bool {
-    for item in items {
-        if item == wanted { return true }
-    }
+priv fn has(items: [str], wanted: str) -> bool {
+    for item in items { if item == wanted { return true } }
     false
 }
 
-priv fn is_candidate_byte(b: u8) -> bool {
-    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 58
+priv fn known() -> Vec<(str, str, str)> {
+    [("block", "display", "block"), ("flex", "display", "flex"), ("hidden", "display", "none")].to_vec()
 }

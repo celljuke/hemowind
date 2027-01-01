@@ -1,0 +1,30 @@
+namespace hemowind
+
+priv fn reprint(css: str) -> str fails { Invalid } {
+    let tree = Tree { all: Vec.new() }
+    let top = read_css(mut tree, css)?
+    tree.print(top)
+}
+
+priv fn refusal(css: str) -> str {
+    try { reprint(css)? } catch { Invalid { message } => message }
+}
+
+test "normalizes whitespace, comments and missing semicolons" {
+    assert reprint("\u{FEFF}<!-- .a/* x */ >\r\n  .b{color : red!important;;/*! keep */\n top:0 }--> @layer a , b")? == "/*! keep */\n.a > .b {\n  color: red !important;\n  top: 0;\n}\n@layer a , b;\n"
+}
+
+test "keeps custom properties as written" {
+    assert reprint("a{--x: { a;b } /* c */ !important;--y:'}' ; --é:\\é}")? == "a {\n  --x: { a;b } /* c */ !important;\n  --y: '}';\n  --é: \\é;\n}\n"
+    assert reprint("--x:  a\\ ;")? == "--x: a\\ ;\n"
+}
+
+test "says what is wrong with broken CSS" {
+    assert refusal("a{") == "Missing closing } at a"
+    assert refusal("@media print{a{}") == "Missing closing } at @media print"
+    assert refusal("}") == "Missing opening {"
+    assert refusal("a{b:)}") == "Missing opening ("
+    assert refusal("a{b}") == "Invalid declaration: `b`"
+    assert refusal("a{--b}") == "Invalid custom property, expected a value"
+    assert refusal("a{b:'c;\n}") == "Unterminated string: 'c;'"
+}

@@ -1,0 +1,160 @@
+namespace hemowind
+
+/// Where a node sits while [[Optimizer]] goes through it.
+@derive(Copy) priv struct Place { in_theme: bool, in_keyframes: bool, in_color_mix_support: bool, depth: u64 }
+
+/// Copies a stylesheet without what does not print: empty rules, and theme variables and
+/// animations that nothing uses. Also adds fallbacks for older browsers.
+priv struct Optimizer {
+    fallbacks: Fallbacks,
+    /// Nodes that go after everything else.
+    last: Vec<u64>,
+    /// The `:root` rule that holds the theme, with its variables.
+    theme_rules: Vec<(u64, u64)>,
+    /// For each variable, the theme variables whose values read it.
+    readers: Map<str, Vec<str>>,
+    theme_keyframes: Vec<u64>,
+    animations: Set<str>,
+    properties: Set<str>,
+    /// Initial values for `@property` rules that inherit, and for those that do not.
+    inherited: Vec<u64>,
+    own: Vec<u64>,
+    /// Declarations that use `color-mix()`, with the rules that hold them.
+    mixes: Vec<(u64, u64)>,
+}
+
+/// Returns a context with the nodes that should print, in order.
+priv fn optimize(mut tree: Tree, mut theme: Theme, top: u64, fallbacks: Fallbacks) -> u64 {
+    let state = Optimizer {
+        fallbacks, last: Vec.new(), theme_rules: Vec.new(), readers: Map.new(), theme_keyframes: Vec.new(), animations: Set.new(),
+        properties: Set.new(), inherited: Vec.new(), own: Vec.new(), mixes: Vec.new(),
+    }
+    let out = tree.add(.Context, "", "")
+    let place = Place { in_theme: false, in_keyframes: false, in_color_mix_support: false, depth: 0 }
+    for child in tree.all[top].nodes.clone() { state.keep(mut tree, mut theme, child, out, place) }
+
+    let emptied: Set<u64> = Set.new()
+    for (rule, variable) in state.theme_rules {
+        let name = tree.all[variable].name.clone()
+        if is_used(theme, state.readers, name, mut Set.new()) {
+            if name.starts_with(theme.prefixed("--animate-")) { add_names(mut state.animations, tree.all[variable].value) }
+        } else {
+            remove_child(mut tree, rule, variable)
+            if tree.all[rule].nodes.is_empty() { emptied.insert(rule) }
+        }
+    }
+    if !emptied.is_empty() { remove_emptied(mut tree, out, emptied) }
+
+    for id in state.last {
+        // Tailwind removes the wrong animation here when the theme also has an empty `@keyframes`.
+        if !state.theme_keyframes.contains(id) || state.animations.contains(tree.all[id].value) { tree.all[out].nodes.push(id) }
+    }
+    if fallbacks.color_mix {
+        for (rule, declaration) in state.mixes { add_color_fallback(mut tree, theme, rule, declaration) }
+    }
+    state.add_property_fallbacks(mut tree, out)
+    flatten(mut tree, out)
+}
+
+fn Optimizer.keep(mut state: Optimizer, mut tree: Tree, mut theme: Theme, id: u64, into: u64, place: Place) {
+    let inner = Place { depth: place.depth + 1, ..place }
+    match tree.all[id].kind {
+        .Comment => tree.all[into].nodes.push(id)
+        .Declaration => state.keep_declaration(mut tree, mut theme, id, into, place)
+        .Context => {
+            let name = tree.all[id].name.clone()
+            if name == REFERENCE { return }
+            let same = Place { in_theme: place.in_theme || name == THEME, ..place }
+            for child in tree.all[id].nodes.clone() { state.keep(mut tree, mut theme, child, into, same) }
+        }
+        .AtRoot => {
+            let holder = tree.add(.Context, "", "")
+            for child in tree.all[id].nodes.clone() { state.keep(mut tree, mut theme, child, holder, Place { depth: 0, ..place }) }
+            for child in tree.all[holder].nodes { state.last.push(child) }
+        }
+        .Rule => {
+            let selector = tree.all[id].value.clone()
+            let copy = tree.add(.Rule, "", selector)
+            for child in tree.all[id].nodes.clone() { state.keep(mut tree, mut theme, child, copy, inner) }
+            if !tree.all[copy].nodes.is_empty() { tree.all[into].nodes.push(copy) }
+        }
+        .AtRule => {
+            let name = tree.all[id].name.clone()
+            let params = tree.all[id].value.clone()
+            let registers = name == "@property" && place.depth == 0
+            if registers {
+                if !state.properties.insert(params.clone()) { return }
+                if state.fallbacks.properties { state.add_initial_value(mut tree, id, params) }
+            }
+            if name == "@keyframes" { inner.in_keyframes = true }
+            if name == "@supports" && params.contains("color-mix(") { inner.in_color_mix_support = true }
+            let copy = tree.add(.AtRule, name, params)
+            for child in tree.all[id].nodes.clone() { state.keep(mut tree, mut theme, child, copy, inner) }
+            if name == "@keyframes" && place.in_theme { state.theme_keyframes.push(copy) }
+            let keep = match name {
+                "@layer" | "@charset" | "@custom-media" | "@namespace" | "@import" => true
+                _ => registers || !tree.all[copy].nodes.is_empty()
+            }
+            if keep { tree.all[into].nodes.push(copy) }
+        }
+    }
+}
+
+fn Optimizer.keep_declaration(mut state: Optimizer, mut tree: Tree, mut theme: Theme, id: u64, into: u64, place: Place) {
+    let name = tree.all[id].name.clone()
+    let value = tree.all[id].value.clone()
+    let in_theme = place.in_theme && name.starts_with("--")
+    if in_theme {
+        if value == "initial" { return }
+        if !place.in_keyframes { state.theme_rules.push((into, id)) }
+    }
+    for used in used_variables(value) {
+        if in_theme { state.readers.push_entry(used.clone(), name.clone()) } else { theme.mark_used(used) }
+    }
+    if name == "animation" { add_names(mut state.animations, value) }
+    // Like Tailwind, this skips declarations outside any rule. They are not valid CSS anyway.
+    if place.depth > 0 && !place.in_color_mix_support && !place.in_keyframes && value.contains("color-mix(") { state.mixes.push((into, id)) }
+    tree.all[into].nodes.push(id)
+}
+
+/// Adds every word in `value`, because any of them could be the name of an animation.
+priv fn add_names(mut names: Set<str>, value: str) {
+    let start: u64 = 0
+    for i in 0..value.len() + 1 {
+        if i < value.len() && !is_space(value.byte(i)) && value.byte(i) != ',' { continue }
+        if i > start { names.insert(value[start..i].clone()) }
+        start = i + 1
+    }
+}
+
+/// Whether `name` is used, or any theme variable that reads it is.
+priv fn is_used(theme: Theme, readers: Map<str, Vec<str>>, name: str, mut seen: Set<str>) -> bool {
+    // Variables that read each other in a circle count as used.
+    if !seen.insert(name.clone()) { return true }
+    if theme.position(name) is .Some(i) && (theme.variables[i].options & (STATIC | USED)) != 0 { return true }
+    if readers.get_view(name) is .Some(names) {
+        for reader in names { if is_used(theme, readers, reader.clone(), mut seen) { return true } }
+    }
+    false
+}
+
+priv fn remove_child(mut tree: Tree, parent: u64, child: u64) {
+    tree.all[parent].nodes.retain { id => id != child }
+}
+
+/// Removes the rules in `emptied`, and each `@layer` or other at-rule that has nothing else inside.
+///
+/// Tailwind removes those at-rules even when they do have something else inside. That loses CSS,
+/// so this does not copy it.
+priv fn remove_emptied(mut tree: Tree, id: u64, emptied: Set<u64>) -> bool {
+    if emptied.contains(id) { return true }
+    let nodes: Vec<u64> = Vec.new()
+    let removed = false
+    for child in tree.all[id].nodes.clone() {
+        if remove_emptied(mut tree, child, emptied) { removed = true } else { nodes.push(child) }
+    }
+    if !removed { return false }
+    let empty = nodes.is_empty()
+    tree.all[id].nodes = move nodes
+    empty
+}

@@ -1,10 +1,53 @@
 namespace hemowind.cli
 
-/// Reads one file, or standard input, and prints CSS.
-pub fn main() fails { std.sys.IoError, std.Malformed } {
+/// Prints CSS for the classes in a file: `hemowind PAGE [STYLESHEET]`. Without a file it reads
+/// standard input. Without a stylesheet it prints only the utilities.
+pub fn main() {
     provide { std.sys.Host } {
-        let args = std.os.args()
-        let source = if args.len() > 0 { std.sys.Fs.read_text(args[0])? } else { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
-        std.sys.Stdio.write_out(hemowind.compile("@tailwind utilities;", hemowind.scan(source).view_of()))?
+        try { run()? } catch {
+            hemowind.Invalid { message } => stop(message)
+            Unreadable { path } => stop("Could not read $path as text.")
+            std.sys.IoError { .. } | std.Malformed { .. } => stop("Could not read the input or write the output.")
+        }
     }
+}
+
+priv struct Unreadable { path: str }
+
+priv fn stop(message: str) needs { std.sys.Stdio, std.sys.Process } {
+    std.sys.Stdio.eprintln("hemowind: $message")
+    std.sys.Process.exit(1)
+}
+
+priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, hemowind.Invalid, Unreadable } {
+    let args = std.os.args()
+    let source = if args.len() > 0 { read(args[0])? } else { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
+    let input = hemowind.Input { css: "@tailwind utilities;", candidates: hemowind.scan(source) }
+    if args.len() > 1 {
+        input.css = read(args[1])?
+        input.base = folder(args[1])
+    }
+    std.sys.Stdio.write_out(compile_with_imports(mut input)?)?
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Unreadable } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => { fail Unreadable { path: path.clone() } } }
+}
+
+/// Compiles `input`, reading the stylesheets that it imports from disk.
+priv fn compile_with_imports(mut input: hemowind.Input) -> str needs { std.sys.Fs } fails { hemowind.Invalid, Unreadable } {
+    loop {
+        let imports = try { return hemowind.compile(input)? } catch {
+            hemowind.Missing { imports } => imports
+            _ => ?
+        }
+        for import in imports {
+            let path = std.path.join(import.from, import.id)
+            input.sheets.push(hemowind.Sheet { id: import.id.clone(), from: import.from.clone(), base: folder(path), css: read(path)? })
+        }
+    }
+}
+
+priv fn folder(path: str) -> str {
+    try { std.path.parent(path)? } catch { std.NotFound => "." }
 }

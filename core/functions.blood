@@ -1,0 +1,160 @@
+namespace hemowind
+
+/// Replaces `--theme()`, `--spacing()`, `--alpha()` and `theme()` in everything inside `id`.
+/// Returns whether there were any.
+priv fn replace_functions(mut tree: Tree, theme: Theme, id: u64) -> bool fails { Invalid } {
+    let found = false
+    let node = tree.all[id]
+    let in_at_rule = node.kind == .AtRule
+    let allowed = node.kind == .Declaration || (in_at_rule && (node.name == "@media" || node.name == "@custom-media" || node.name == "@container" || node.name == "@supports"))
+    if allowed && (node.value.contains("theme(") || node.value.contains("--spacing(") || node.value.contains("--alpha(")) {
+        let value = print_value(replace_in_values(parse_value(node.value), theme, in_at_rule, 0)?.view_of())
+        tree.all[id].value = move value
+        found = true
+    }
+    for child in tree.all[id].nodes.clone() {
+        if replace_functions(mut tree, theme, child)? { found = true }
+    }
+    found
+}
+
+priv fn replace_in_values(move values: Vec<Value>, theme: Theme, in_at_rule: bool, depth: u64) -> Vec<Value> fails { Invalid } {
+    // Tailwind never returns when a variable refers to itself this way.
+    if depth > 100 { fail Invalid { message: "A theme function refers to itself." } }
+    let out: Vec<Value> = Vec.new()
+    for value in move values {
+        match move value {
+            .Function { name, args } => {
+                let replacement = call_function(name, args.view_of(), theme, in_at_rule)?
+                if replacement is .Some(text) { out.append_move(replace_in_values(parse_value(text), theme, in_at_rule, depth + 1)?) }
+                else { out.push(.Function { name: move name, args: replace_in_values(move args, theme, in_at_rule, depth)? }) }
+            }
+            other => out.push(move other)
+        }
+    }
+    out
+}
+
+/// The result of a theme function, or nothing when `name` is an ordinary CSS function.
+priv fn call_function(name: str, values: [Value], theme: Theme, in_at_rule: bool) -> Option<str> fails { Invalid } {
+    if name != "--theme" && name != "theme" && name != "--spacing" && name != "--alpha" { return .None }
+    let args = segment(print_value(values).trim(), ',').map { arg => arg.trim() }
+    let first = args[0].clone()
+    let rest = std.text.join(args.slice(1, args.len()), ", ")
+    match name {
+        "--theme" => .Some(theme_function(theme, first, args.len() > 1, rest, in_at_rule)?)
+        "--spacing" => .Some(spacing_function(theme, first, args.len())?)
+        "--alpha" => .Some(alpha_function(first, args.len())?)
+        _ => {
+            let path = unquote(first)
+            if !path.starts_with("--") { fail Invalid { message: "Hemowind does not support `theme($path)` yet. Use the name of a theme variable, such as `--theme(--color-red-500)`." } }
+            if resolve_path(theme, path, true) is .Some(text) { return .Some(text) }
+            if args.len() > 1 { return .Some(rest) }
+            fail Invalid { message: "Could not resolve value for theme function: `theme($path)`. Consider checking if the path is correct or provide a fallback value to silence this error." }
+        }
+    }
+}
+
+priv fn theme_function(theme: Theme, argument: str, has_fallback: bool, fallback: str, in_at_rule: bool) -> str fails { Invalid } {
+    if !argument.starts_with("--") { fail Invalid { message: "The --theme(…) function can only be used with CSS variables from your theme." } }
+    let forced = argument.ends_with(" inline")
+    let path = if forced { argument[0..argument.len() - 7].clone() } else { argument.clone() }
+    // CSS does not allow `var()` in the parameters of an at-rule.
+    let .Some(resolved) = resolve_path(theme, path, forced || in_at_rule) else {
+        if has_fallback { return fallback.clone() }
+        fail Invalid { message: "Could not resolve value for theme function: `theme($path)`. Consider checking if the variable name is correct or provide a fallback value to silence this error." }
+    }
+    if !has_fallback || fallback == "initial" { return resolved }
+    if resolved == "initial" { return fallback.clone() }
+    if resolved.starts_with("var(") || resolved.starts_with("theme(") || resolved.starts_with("--theme(") {
+        return print_value(add_fallback(parse_value(resolved), fallback).view_of())
+    }
+    resolved
+}
+
+/// Gives each `var()` and theme function `fallback`, unless it already has one other than `initial`.
+priv fn add_fallback(move values: Vec<Value>, fallback: str) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    for value in move values {
+        match move value {
+            .Function { name, args } => {
+                if name == "var" || name == "theme" || name == "--theme" {
+                    let last = args.len()
+                    if last == 1 { args.push(.Word(", $fallback")) }
+                    else if last > 1 && args[last - 1] is .Word(word) && word == "initial" {
+                        args.truncate(last - 1)
+                        args.push(.Word(fallback.clone()))
+                    }
+                }
+                out.push(.Function { name: move name, args: add_fallback(move args, fallback) })
+            }
+            other => out.push(move other)
+        }
+    }
+    out
+}
+
+/// Resolves `--color-red-500`, or `--color-red-500 / 50%` with an opacity.
+priv fn resolve_path(theme: Theme, path: str, inline: bool) -> Option<str> {
+    let slash: Option<u64> = try std.text.rfind(path, "/")
+    let .Some(at_slash) = slash else { return theme.resolve(path, inline) }
+    let alpha = path[at_slash + 1..path.len()].trim()
+    let .Some(color) = theme.resolve(path[0..at_slash].trim(), inline) else { return .None }
+    if alpha.is_empty() || color.is_empty() { return .Some(color) }
+    .Some(with_alpha(color, alpha))
+}
+
+priv fn spacing_function(theme: Theme, value: str, count: u64) -> str fails { Invalid } {
+    if value.is_empty() { fail Invalid { message: "The --spacing(…) function requires an argument, but received none." } }
+    if count > 1 { fail Invalid { message: "The --spacing(…) function only accepts a single argument, but received $count." } }
+    let .Some(unit) = theme.resolve("--spacing", false) else {
+        fail Invalid { message: "The --spacing(…) function requires that the `--spacing` theme variable exists, but it was not found." }
+    }
+    if leading_number(value) is .Some(number) {
+        if number == 0.0 { return "0px" }
+        if number == 1.0 { return unit }
+    }
+    "calc($unit * $value)"
+}
+
+priv fn alpha_function(argument: str, count: u64) -> str fails { Invalid } {
+    let parts = segment(argument, '/').map { part => part.trim() }
+    let color = parts[0].clone()
+    let alpha = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let example = "e.g.: `--alpha(${if color.is_empty() { "var(--my-color)" } else { color.clone() }} / ${if alpha.is_empty() { "50%" } else { alpha.clone() }})`"
+    if color.is_empty() || alpha.is_empty() { fail Invalid { message: "The --alpha(…) function requires a color and an alpha value, $example" } }
+    if count > 1 { fail Invalid { message: "The --alpha(…) function only accepts one argument, $example" } }
+    with_alpha(color, alpha)
+}
+
+/// Mixes `color` with transparent. `alpha` is a number, a percentage or any other CSS value.
+priv fn with_alpha(color: str, alpha: str) -> str {
+    let amount = alpha.clone()
+    let number: Option<f64> = try std.num.parse_f64(alpha)
+    if number is .Some(n) {
+        let percent = "${n * 100.0}"
+        amount = "${if percent.ends_with(".0") { percent[0..percent.len() - 2].clone() } else { percent.clone() }}%"
+    }
+    if amount == "100%" { return color.clone() }
+    "color-mix(in oklab, $color $amount, transparent)"
+}
+
+/// The number in a plain number or a dimension such as `1.5rem`.
+priv fn leading_number(text: str) -> Option<f64> {
+    let end: u64 = if at(text, 0) == '-' || at(text, 0) == '+' { 1 } else { 0 }
+    while end < text.len() && ((text.byte(end) >= '0' && text.byte(end) <= '9') || text.byte(end) == '.') { end = end + 1 }
+    if end == 0 || at(text, end - 1) == '.' { return .None }
+    let unit = text[end..text.len()]
+    for i in 0..unit.len() {
+        let lower = std.text.ascii_lower(unit.byte(i))
+        if (lower < 'a' || lower > 'z') && unit != "%" { return .None }
+    }
+    let digits = if at(text, 0) == '+' { text[1..end].clone() } else { text[0..end].clone() }
+    try std.num.parse_f64(digits)
+}
+
+priv fn unquote(text: str) -> str {
+    if text.len() < 2 || (at(text, 0) != '"' && at(text, 0) != '\'') { return text.clone() }
+    let inner = text[1..text.len() - 1].clone()
+    inner.replace("\\${text[0..1]}", text[0..1]).replace("\\\\", "\\")
+}

@@ -1,0 +1,311 @@
+namespace hemowind
+
+@derive(Copy, Eq) priv enum SelectorKind {
+    /// One class, id, type, attribute or pseudo selector, or `&` or `*`.
+    Simple,
+    Combinator,
+    /// The arguments of a function such as `:nth-child()`, which are not selectors.
+    Text,
+    Function,
+    /// Selectors without anything between them: `a.b:hover`.
+    Compound,
+    /// Selectors with combinators: `a > b c`.
+    Complex,
+    List,
+}
+
+priv struct Selector { kind: SelectorKind, text: str, nodes: Vec<Selector> }
+
+priv fn simple(text: str) -> Selector { Selector { kind: .Simple, text: text.clone(), nodes: Vec.new() } }
+
+/// A selector list that is being read, at the top or inside a function.
+priv struct OpenSelector { name: str, nodes: Vec<Selector>, list: Vec<Selector>, in_list: bool, complex: bool }
+
+priv fn open_selector(name: str) -> OpenSelector {
+    OpenSelector { name: name.clone(), nodes: Vec.new(), list: Vec.new(), in_list: false, complex: false }
+}
+
+/// Adds `node` next to the one before it.
+fn OpenSelector.attach(mut open: OpenSelector, move node: Selector) {
+    let count = open.nodes.len()
+    if count == 0 || open.nodes[count - 1].kind == .Combinator { open.nodes.push(move node) }
+    else if open.nodes[count - 1].kind == .Compound { open.nodes[count - 1].nodes.push(move node) }
+    else if open.nodes.try_remove(count - 1) is .Some(before) {
+        let pair: Vec<Selector> = Vec.new()
+        pair.push(move before)
+        pair.push(move node)
+        open.nodes.push(Selector { kind: .Compound, text: "", nodes: move pair })
+    }
+}
+
+fn OpenSelector.finish_item(mut open: OpenSelector) -> Selector {
+    let nodes = move open.nodes
+    open.nodes = Vec.new()
+    let complex = open.complex
+    open.complex = false
+    if nodes.len() == 1 && nodes.try_remove(0) is .Some(only) { return only }
+    Selector { kind: if complex { .Complex } else { .Compound }, text: "", nodes: move nodes }
+}
+
+fn OpenSelector.finish(move open: OpenSelector) -> Vec<Selector> {
+    let out: Vec<Selector> = Vec.new()
+    if open.in_list {
+        open.list.push(open.finish_item())
+        out.push(Selector { kind: .List, text: "", nodes: move open.list })
+        return out
+    }
+    if open.complex {
+        out.push(open.finish_item())
+        return out
+    }
+    move open.nodes
+}
+
+priv fn parse_selector(source: str) -> Vec<Selector> {
+    let text = source.replace("\r\n", "\n")
+    let outer: Vec<OpenSelector> = Vec.new()
+    let open = open_selector("")
+    // Where the simple selector that is being read starts.
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '\\' { i = i + 1 }
+        else if b == '"' || b == '\'' { i = string_end(text, i) }
+        else if b == ',' {
+            attach_text(mut open, text[start..i])
+            while is_space(at(text, i + 1)) { i = i + 1 }
+            let item = open.finish_item()
+            open.list.push(move item)
+            open.in_list = true
+            start = i + 1
+        }
+        else if is_any(b, ">+~ \n\t") {
+            attach_text(mut open, text[start..i])
+            let end = i + 1
+            while end < text.len() && is_any(text.byte(end), ">+~ \n\t") { end = end + 1 }
+            let symbol = text[i..end].trim()
+            // Whitespace at the start or the end of a selector is not a combinator.
+            if !symbol.is_empty() || (!open.nodes.is_empty() && end < text.len() && text.byte(end) != ',') {
+                open.nodes.push(Selector { kind: .Combinator, text: if symbol.is_empty() { " " } else { symbol.clone() }, nodes: Vec.new() })
+                open.complex = true
+            }
+            i = end - 1
+            start = end
+        }
+        else if b == '(' {
+            let name = text[start..i].clone()
+            if name == ":not" || name == ":where" || name == ":has" || name == ":is" || name == ":-moz-any" || name == ":-webkit-any" {
+                outer.push(move open)
+                open = open_selector(name)
+            } else {
+                let end = group_end(text, i)
+                open.attach(Selector { kind: .Function, text: name.clone(), nodes: function_arguments(name, text[i + 1..end].clone()) })
+                i = end
+            }
+            start = i + 1
+        }
+        else if b == ')' {
+            attach_text(mut open, text[start..i])
+            if outer.try_remove(std.num.max(outer.len(), 1) - 1) is .Some(around) {
+                let inner = move open
+                open = move around
+                let name = inner.name.clone()
+                open.attach(Selector { kind: .Function, text: move name, nodes: (move inner).finish() })
+            }
+            start = i + 1
+        }
+        else if b == '.' || b == '#' || (b == ':' && text[start..i] != ":") {
+            attach_text(mut open, text[start..i])
+            start = i
+        }
+        else if b == '[' {
+            attach_text(mut open, text[start..i])
+            let end = group_end(text, i)
+            attach_text(mut open, text[i..end + 1])
+            i = end
+            start = i + 1
+        }
+        else if b == '&' || b == '*' {
+            attach_text(mut open, text[start..i])
+            attach_text(mut open, text[i..i + 1])
+            start = i + 1
+        }
+        i = i + 1
+    }
+    attach_text(mut open, text[std.num.min(start, text.len())..text.len()])
+    (move open).finish()
+}
+
+priv fn attach_text(mut open: OpenSelector, text: str) {
+    if !text.is_empty() { open.attach(simple(text)) }
+}
+
+/// Where the bracket that opens at `start` closes, or `start` when it never does.
+priv fn group_end(text: str, start: u64) -> u64 {
+    let close: u8 = if text.byte(start) == '(' { ')' } else { ']' }
+    let depth: u64 = 0
+    for i in start + 1..text.len() {
+        if text.byte(i) == text.byte(start) { depth = depth + 1 }
+        else if text.byte(i) == close {
+            if depth == 0 { return i }
+            depth = depth - 1
+        }
+    }
+    start
+}
+
+/// `:nth-child(2n of .a)` holds a selector after `of`. Every other function here holds plain text.
+priv fn function_arguments(name: str, text: str) -> Vec<Selector> {
+    let out: Vec<Selector> = Vec.new()
+    let split: Option<u64> = if name == ":nth-child" || name == ":nth-last-child" { find(text, "of ", 0) } else { Option.None }
+    let .Some(of) = split else {
+        out.push(Selector { kind: .Text, text: text.clone(), nodes: Vec.new() })
+        return out
+    }
+    out.push(Selector { kind: .Text, text: text[0..of + 3].clone(), nodes: Vec.new() })
+    out.append_move(parse_selector(text[of + 3..text.len()].clone()))
+    out
+}
+
+priv fn print_selector(nodes: [Selector]) -> str {
+    let out = ""
+    for node in nodes {
+        match node.kind {
+            .Simple | .Text => out.push(node.text)
+            .Combinator => out.push(if node.text == " " { " " } else { " ${node.text} " })
+            .Function => {
+                out.push(node.text)
+                out.push("(")
+                out.push(print_selector(node.nodes.view_of()))
+                out.push(")")
+            }
+            .Compound | .Complex => out.push(print_selector(node.nodes.view_of()))
+            .List => {
+                for i in 0..node.nodes.len() {
+                    if i > 0 { out.push(", ") }
+                    out.push(print_selector(node.nodes.view_of()[i..i + 1]))
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn is_type_or_universal(node: Selector) -> bool {
+    node.kind == .Simple && !is_any(at(node.text, 0), "&.#:[")
+}
+
+/// The selector of the rule around the one that is being resolved.
+priv struct Parent { text: str, kind: SelectorKind, is_type: bool }
+
+/// Resolves the nested `selector` against the selector of the rule around it, as CSS nesting does.
+priv fn nest_selector(selector: str, parent_text: str) -> str {
+    let parsed = parse_selector(parent_text)
+    if parsed.is_empty() { return "$parent_text $selector" }
+    let parent = Parent { text: parent_text.clone(), kind: parsed[0].kind, is_type: is_type_or_universal(parsed[0]) }
+    if selector.contains("&") {
+        let nodes = parse_selector(selector)
+        if fill_nesting(mut nodes, .None, false, parent) { return print_selector(nodes.view_of()) }
+    }
+    if parent.kind == .List { return ":is($parent_text) $selector" }
+    "$parent_text $selector"
+}
+
+/// Replaces each `&` in `nodes`. `inside` is the kind of selector that holds `nodes`, and `is_later`
+/// is set for a compound selector that comes after a combinator. Returns whether there was a `&`.
+priv fn fill_nesting(mut nodes: Vec<Selector>, inside: Option<SelectorKind>, is_later: bool, parent: Parent) -> bool {
+    let changed = false
+    let i: u64 = 0
+    while i < nodes.len() {
+        if nodes[i].kind == .Simple && nodes[i].text == "&" {
+            changed = true
+            let typed_after = false
+            for j in i + 1..nodes.len() { if is_type_or_universal(nodes[j]) { typed_after = true } }
+            let bare = match inside {
+                _ if parent.kind == .List => false
+                .Some(.Complex) => i == 0 || parent.kind != .Complex
+                .Some(.Compound) => !(is_later && parent.kind == .Complex) && !typed_after && (i == 0 || (parent.kind != .Complex && !parent.is_type))
+                .Some(.Function) => true
+                _ => false
+            }
+            nodes[i].text = if bare { parent.text.clone() } else { ":is(${parent.text})" }
+        } else {
+            let kind = nodes[i].kind
+            if fill_nesting(mut nodes[i].nodes, .Some(kind), kind == .Compound && inside is .Some(.Complex) && i > 0, parent) { changed = true }
+        }
+        // `*:hover` means `:hover`, but `*|div` and `|div` differ. Tailwind also drops a whole parent
+        // selector that only starts with `*`, such as `* > a`, which changes what the rule matches.
+        let redundant = i == 0 && nodes.len() > 1 && inside is .Some(.Compound) && nodes[0].kind == .Simple && nodes[0].text == "*" && !nodes[1].text.starts_with("|")
+        if redundant { let _ = nodes.try_remove(0) } else { i = i + 1 }
+    }
+    changed
+}
+
+/// Replaces each `&` with `text`, without looking at what is around it. Returns whether there was one.
+priv fn replace_nesting(mut nodes: Vec<Selector>, text: str) -> bool {
+    let changed = false
+    for node in mut nodes {
+        if node.kind == .Simple && node.text == "&" {
+            node.text = text.clone()
+            changed = true
+        }
+        if replace_nesting(mut node.nodes, text) { changed = true }
+    }
+    changed
+}
+
+/// Whether `nodes` can match no element at all, because every selector in it continues after a
+/// pseudo-element: `a::before > b`.
+priv fn never_matches(nodes: [Selector]) -> bool {
+    if nodes.is_empty() { return false }
+    for node in nodes { if !is_dead(node) { return false } }
+    true
+}
+
+priv fn is_dead(node: Selector) -> bool {
+    match node.kind {
+        .List => {
+            for child in node.nodes { if !is_dead(child) { return false } }
+            true
+        }
+        .Complex => {
+            for i in 0..node.nodes.len() {
+                if node.nodes[i].kind != .Combinator {
+                    if is_dead(node.nodes[i]) { return true }
+                } else if i > 0 {
+                    let before = node.nodes[i - 1]
+                    if is_pseudo_element(before) { return true }
+                    if before.kind == .Compound {
+                        for part in before.nodes { if is_pseudo_element(part) { return true } }
+                    }
+                }
+            }
+            false
+        }
+        .Compound => {
+            for child in node.nodes { if is_dead(child) { return true } }
+            false
+        }
+        .Function => (node.text == ":is" || node.text == ":where") && never_matches(node.nodes.view_of())
+        _ => false
+    }
+}
+
+/// Whether `node` is a standard or vendor-prefixed pseudo-element. Unknown ones do not count,
+/// because tools such as Vue use names like `::v-deep` for something else.
+priv fn is_pseudo_element(node: Selector) -> bool {
+    if node.kind != .Simple && node.kind != .Function { return false }
+    let name = std.text.ascii_lower_str(node.text)
+    if name.starts_with("::-") { return true }
+    match name {
+        ":before" | ":after" | ":first-line" | ":first-letter" | "::after" | "::backdrop" | "::before" | "::checkmark" => true
+        "::column" | "::cue" | "::cue-region" | "::details-content" | "::file-selector-button" | "::first-letter" => true
+        "::first-line" | "::grammar-error" | "::highlight" | "::marker" | "::part" | "::picker" | "::picker-icon" => true
+        "::placeholder" | "::scroll-button" | "::scroll-marker" | "::scroll-marker-group" | "::search-text" => true
+        "::selection" | "::slotted" | "::spelling-error" | "::target-text" | "::view-transition" => true
+        "::view-transition-group" | "::view-transition-group-children" | "::view-transition-image-pair" => true
+        "::view-transition-new" | "::view-transition-old" => true
+        _ => false
+    }
+}

@@ -1,15 +1,32 @@
 namespace hemowind.cabi
 
-/// Compiles `css` for `candidates`, a list separated by NUL bytes. Writes the result to `out` and
+/// The answer to [[c_compile]]. Exactly one of the three is filled in.
+@derive(std.Json) priv struct Output {
+    css: Option<str> = .None,
+    error: Option<str> = .None,
+    /// Imported stylesheets that the input lacks. Add them to its `sheets` and compile again.
+    missing: Vec<hemowind.Import> = Vec.new(),
+}
+
+/// Compiles `input`, which is a [[hemowind.Input]] as JSON. Writes the answer to `out` as JSON and
 /// returns its byte length. A length larger than `out` means that nothing was written and the
-/// caller must retry with that much room. -1 means that an input is not valid UTF-8.
+/// caller must retry with that much room.
 @export("hemowind_compile")
-pub fn c_compile(css: [u8], candidates: [u8], mut out: [u8]) -> i64 {
-    let input = try { css.to_str()? } catch { std.Malformed { .. } => { return -1 } }
-    let names = try { candidates.to_str()? } catch { std.Malformed { .. } => { return -1 } }
-    let result = hemowind.compile(input, names.split("\0").view_of())
-    if result.len() <= out.len() {
-        for i in 0..result.len() { out[i] = result.byte(i) }
+pub fn c_compile(input: [u8], mut out: [u8]) -> i64 {
+    let answer = std.json.encode(run(input))
+    if answer.len() <= out.len() {
+        for i in 0..answer.len() { out[i] = answer.byte(i) }
     }
-    result.len().to_i64()
+    answer.len().to_i64()
+}
+
+priv fn run(input: [u8]) -> Output {
+    try {
+        Output { css: .Some(hemowind.compile(std.json.decode<hemowind.Input>(input.to_str()?)?)?) }
+    } catch {
+        hemowind.Invalid { message } => Output { error: .Some(message) }
+        hemowind.Missing { imports } => Output { missing: imports }
+        std.Malformed { .. } => Output { error: .Some("The input is not valid UTF-8.") }
+        std.json.Bad { at, expected, .. } => Output { error: .Some("The input is not valid JSON: expected $expected at byte $at.") }
+    }
 }

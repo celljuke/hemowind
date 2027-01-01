@@ -1,0 +1,96 @@
+namespace hemowind
+
+/// A stylesheet that an `@import` refers to.
+@derive(std.Json) pub struct Sheet {
+    /// The name as written in the `@import`, and the folder of the stylesheet that holds it.
+    id: str,
+    from: str,
+    /// The folder of this stylesheet. Its own imports start from here.
+    base: str,
+    css: str,
+}
+
+/// An `@import` whose stylesheet the caller has not given yet.
+@derive(std.Json, Eq, Show) pub struct Import { id: str, from: str }
+
+/// Stylesheets that are needed to go on. Load them and compile again.
+@derive(Show) pub struct Missing { imports: Vec<Import> }
+
+/// Puts each imported stylesheet in the place of its `@import` or `@reference`, everywhere inside
+/// `id`. Adds those that `sheets` lacks to `missing`. Returns whether there were any imports.
+priv fn resolve_imports(mut tree: Tree, id: u64, base: str, sheets: [Sheet], depth: u64, mut missing: Vec<Import>) -> bool fails { Invalid } {
+    let found = false
+    let nodes: Vec<u64> = Vec.new()
+    for child in tree.all[id].nodes.clone() {
+        let reference = tree.is_at_rule(child, "@reference")
+        let parsed: Option<ImportTarget> = if reference || tree.is_at_rule(child, "@import") { parse_import(tree.all[child].value)? } else { Option.None }
+        let .Some(target) = parsed else {
+            nodes.push(child)
+            if resolve_imports(mut tree, child, base, sheets, depth, mut missing)? { found = true }
+            continue
+        }
+        found = true
+        if target.uri.starts_with("data:") || target.uri.starts_with("http://") || target.uri.starts_with("https://") {
+            nodes.push(child)
+            continue
+        }
+        // Nothing here can tell that two paths are the same file, so a loop shows only as depth.
+        if depth > 100 { fail Invalid { message: "Exceeded maximum recursion depth while resolving `${target.uri}` in `$base`)" } }
+        let sheet: Option<u64> = .None
+        for i in 0..sheets.len() { if sheets[i].id == target.uri && sheets[i].from == base { sheet = .Some(i) } }
+        let .Some(position) = sheet else {
+            let import = Import { id: target.uri.clone(), from: base.clone() }
+            if !missing.contains(import) { missing.push(move import) }
+            continue
+        }
+        let inner = read_css(mut tree, sheets[position].css)?
+        resolve_imports(mut tree, inner, sheets[position].base, sheets, depth + 1, mut missing)?
+        if target.layer is .Some(layer) { inner = wrap(mut tree, "@layer", layer, inner) }
+        if reference { inner = wrap(mut tree, "@media", REFERENCE, inner) }
+        else if target.media is .Some(media) { inner = wrap(mut tree, "@media", media, inner) }
+        if target.supports is .Some(supports) {
+            inner = wrap(mut tree, "@supports", if supports.starts_with("(") { supports.clone() } else { "($supports)" }, inner)
+        }
+        nodes.push(inner)
+    }
+    tree.all[id].nodes = move nodes
+    found
+}
+
+priv fn wrap(mut tree: Tree, name: str, params: str, inner: u64) -> u64 {
+    let id = tree.add(.AtRule, name, params)
+    tree.all[id].nodes.push(inner)
+    id
+}
+
+priv struct ImportTarget { uri: str, layer: Option<str>, media: Option<str>, supports: Option<str> }
+
+/// Reads the parameters of an `@import`. Returns nothing for one that stays as it is, such as `url()`.
+priv fn parse_import(params: str) -> Option<ImportTarget> fails { Invalid } {
+    let values = parse_value(params)
+    let target = ImportTarget { uri: "", layer: .None, media: .None, supports: .None }
+    for i in 0..values.len() {
+        let (name, args): (str, Option<str>) = match values[i] {
+            .Separator(_) => { continue }
+            .Word(word) => (word.clone(), Option.None)
+            .Function { name, args } => (name.clone(), Option.Some(print_value(args.view_of())))
+        }
+        let lower = std.text.ascii_lower_str(name)
+        if target.uri.is_empty() {
+            if args.is_some() || name.len() < 3 || (at(name, 0) != '"' && at(name, 0) != '\'') { return .None }
+            target.uri = name[1..name.len() - 1].clone()
+        } else if lower == "url" && args.is_some() { return .None }
+        else if lower == "layer" {
+            if target.layer.is_some() { return .None }
+            if target.supports.is_some() { fail Invalid { message: "`layer(…)` in an `@import` should come before any other functions or conditions" } }
+            target.layer = .Some(args ?? "")
+        } else if lower == "supports" && args is .Some(condition) {
+            if target.supports.is_some() { return .None }
+            target.supports = .Some(condition.clone())
+        } else {
+            target.media = .Some(print_value(values.view_of()[i..values.len()]))
+            break
+        }
+    }
+    if target.uri.is_empty() { .None } else { .Some(target) }
+}
