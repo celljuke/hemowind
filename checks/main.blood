@@ -1,0 +1,80 @@
+namespace hemowind.checks
+
+/// The utilities and variants to parse with, and the class names to parse.
+@derive(std.Json) priv struct Group {
+    prefix: str,
+    statics: Vec<str>,
+    functionals: Vec<str>,
+    variants: Vec<Variant>,
+    names: Vec<str>,
+}
+
+@derive(std.Json) priv struct Variant { name: str, kind: str, order: u64, compounds: u8, compounds_with: u8 }
+
+/// Reads a list of groups as JSON from standard input. Prints, for each group, what each name
+/// parses to, in the shape that Tailwind uses.
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let groups = std.json.decode<Vec<Group>>(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?)?
+        let out = "["
+        for g in 0..groups.len() {
+            out.push(if g == 0 { "[" } else { ",\n[" })
+            let registry = build(groups[g])
+            for i in 0..groups[g].names.len() {
+                if i > 0 { out.push(",\n") }
+                let classes = hemowind.parse_class(groups[g].names[i], registry).map { class => print_class(class) }
+                out.push("[${std.text.join(classes, ",")}]")
+            }
+            out.push("]")
+        }
+        std.sys.Stdio.write_out("$out]\n")?
+    }
+}
+
+priv fn build(group: Group) -> hemowind.Registry {
+    let registry = hemowind.Registry { prefix: group.prefix.clone() }
+    for name in group.statics { registry.statics.insert(name.clone()) }
+    for name in group.functionals { registry.functionals.insert(name.clone()) }
+    for variant in group.variants {
+        let kind: hemowind.VariantKind = match variant.kind {
+            "compound" => .Compound
+            "functional" => .Functional
+            _ => .Static
+        }
+        registry.variants.insert(variant.name.clone(), hemowind.VariantInfo { kind, order: variant.order, compounds: variant.compounds, compounds_with: variant.compounds_with })
+    }
+    registry
+}
+
+priv fn print_class(class: hemowind.Class) -> str {
+    let variants = std.text.join(class.variants.map { variant => print_variant(variant) }, ",")
+    let rest = "\"variants\":[$variants],\"important\":${class.important}}"
+    let modifier = print_modifier(class.modifier)
+    match class.utility {
+        .Static { root } => "{\"kind\":\"static\",\"root\":${quote(root)},$rest"
+        .Property { property, value } => "{\"kind\":\"arbitrary\",\"property\":${quote(property)},\"value\":${quote(value)},\"modifier\":$modifier,$rest"
+        .Functional { root, value } => "{\"kind\":\"functional\",\"root\":${quote(root)},\"value\":${print_value(value)},\"modifier\":$modifier,$rest"
+    }
+}
+
+priv fn print_value(value: Option<hemowind.Argument>) -> str {
+    let .Some(argument) = value else { return "null" }
+    if argument.arbitrary { return "{\"kind\":\"arbitrary\",\"value\":${quote(argument.text)},\"dataType\":${std.json.encode(argument.data_type)}}" }
+    "{\"kind\":\"named\",\"value\":${quote(argument.text)},\"fraction\":${std.json.encode(argument.fraction)}}"
+}
+
+priv fn print_modifier(modifier: Option<hemowind.Argument>) -> str {
+    let .Some(argument) = modifier else { return "null" }
+    "{\"kind\":\"${if argument.arbitrary { "arbitrary" } else { "named" }}\",\"value\":${quote(argument.text)}}"
+}
+
+priv fn print_variant(variant: hemowind.Variant) -> str {
+    match variant {
+        .Arbitrary { selector, relative } => "{\"kind\":\"arbitrary\",\"selector\":${quote(selector)},\"relative\":$relative}"
+        .Static { root } => "{\"kind\":\"static\",\"root\":${quote(root)}}"
+        .Functional { root, value, modifier } => "{\"kind\":\"functional\",\"root\":${quote(root)},\"value\":${print_modifier(value)},\"modifier\":${print_modifier(modifier)}}"
+        .Compound { root, modifier, variant: inner } => "{\"kind\":\"compound\",\"root\":${quote(root)},\"modifier\":${print_modifier(modifier)},\"variant\":${print_variant(inner.view())}}"
+    }
+}
+
+priv fn quote(text: str) -> str { std.json.encode(text) }

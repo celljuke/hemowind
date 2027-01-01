@@ -2,7 +2,7 @@
 
 A compiler for Tailwind CSS v4 classes, written in [Blood](https://blood-lang.org). One small program, no Node.
 
-**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It knows only three utilities and the `hover:` variant, and ignores other classes. Do not use it yet. See [PLAN.md](PLAN.md).
+**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It reads every kind of class name and sorts the CSS in Tailwind's order. So far it only knows the utilities `block`, `flex` and `hidden`, the `hover:` variant, and arbitrary ones such as `[color:red]/50` and `[&_p]:flex`. It ignores other classes. Do not use it yet. See [PLAN.md](PLAN.md).
 
 ```sh
 echo '<div class="flex hover:block">' | ./build/hemowind
@@ -19,12 +19,15 @@ You need Blood 0.0.30, Node 22, and `clang` with `wasm-ld`. Node only runs the c
 blood test        # unit tests
 npm run build     # command line program and WebAssembly module
 npm run score     # how many cases match Tailwind CSS exactly
+npm run classes   # whether class names are split like Tailwind CSS does
 ```
 
 - `core/` turns CSS and class names into CSS. It has no file or network access.
 - `cli/` is the command line program.
 - `cabi/` is the WebAssembly entry point.
+- `checks/` is a small program that `npm run classes` uses.
 - `tests/cases/` holds 2,011 cases recorded from Tailwind CSS 4.3.5.
+- `tests/classes/` holds 8,972 class names, with how Tailwind CSS 4.3.5 splits or refuses them.
 
 ### The score
 
@@ -34,7 +37,7 @@ npm run score     # how many cases match Tailwind CSS exactly
 - `npm run score -- --check` fails if a case that used to match no longer does. CI runs this.
 - `npm run score -- --update` saves a new baseline after an improvement.
 
-To record cases again, for example for a newer Tailwind CSS, run `npm install` and follow the steps at the top of `tools/record-cases.mjs` and `tools/record-theme.mjs`. Cases that need JavaScript plugins or config files are left out.
+To record cases again, for example for a newer Tailwind CSS, run `npm install` and follow the steps at the top of `tools/record-cases.mjs`, `tools/record-theme.mjs` and `tools/record-classes.mjs`. Cases that need JavaScript plugins or config files are left out.
 
 ### Differences from Tailwind CSS
 
@@ -53,4 +56,4 @@ Hemowind is MIT licensed. Parts of `core/` follow the source of Tailwind CSS, wh
 
 Hemowind is unofficial. It is not affiliated with or endorsed by Tailwind Labs. Tailwind CSS is a trademark of Tailwind Labs Inc.
 
-The cases in `tests/cases/` come from Tailwind CSS and are covered by [its MIT license](tests/cases/LICENSE).
+The cases in `tests/cases/` and `tests/classes/` come from Tailwind CSS and are covered by [its MIT license](tests/cases/LICENSE).

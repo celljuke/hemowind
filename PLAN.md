@@ -37,7 +37,7 @@ Each milestone ends with a score: how many test cases match the official compile
 - [x] **0. Prove the path.** Native and WebAssembly builds match the official output for a few classes.
 - [x] **1. Comparison suite.** 2,003 cases recorded from Tailwind's MIT-licensed tests. `npm run score` prints the score. Starting point: 8 of the 1,514 cases that expect CSS.
 - [x] **2. CSS reader and theme.** Parses CSS, resolves imports, and supports `@theme`. The default theme and the reset styles print identically. Score: 66 of 1,521.
-- [ ] **3. Class parser and sorting.** Done when every class in the official parser tests is accepted or rejected the same way.
+- [x] **3. Class parser and sorting.** All 8,972 class names from the official tests are split or refused the same way. Score: 76 of 1,521.
 - [ ] **4. Utilities.** Layout and spacing first, then colors and type, then borders, effects, transforms and animation. Done when all utility cases match.
 - [ ] **5. Variants.** States, breakpoints, container queries, dark mode, `group`, `peer`, `has` and `not`. Done when all variant cases match.
 - [ ] **6. Custom CSS.** `@apply`, `@utility`, `@custom-variant` and the theme functions. Done when those cases match.

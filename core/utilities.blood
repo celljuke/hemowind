@@ -1,0 +1,181 @@
+namespace hemowind
+
+/// The utilities that work so far, with their declaration.
+priv fn known() -> Vec<(str, str, str)> {
+    [("block", "display", "block"), ("flex", "display", "flex"), ("hidden", "display", "none")].to_vec()
+}
+
+priv fn known_names(prefix: str) -> Registry {
+    let registry = Registry { prefix: prefix.clone() }
+    for (name, _, _) in known() { registry.statics.insert(name.clone()) }
+    registry.variants.insert("hover", VariantInfo { kind: .Static, order: 1, compounds: STYLE_RULES })
+    registry
+}
+
+/// A rule for a class, with what decides its place.
+priv struct Made {
+    rule: u64,
+    name: str,
+    variants: Vec<Variant>,
+    /// The places of its variants in the order of all variants in use, last one first.
+    variant_order: Vec<u64>,
+    /// The places of its properties in [[PROPERTY_ORDER]], first one first.
+    properties: Vec<u64>,
+    declarations: u64,
+}
+
+/// Makes the rules for the class names in `candidates`, in the order that Tailwind prints them.
+/// Ignores names that are not classes.
+priv fn compile_classes(mut tree: Tree, theme: Theme, candidates: [str], important: bool) -> Vec<u64> {
+    let registry = known_names(theme.prefix)
+    let places: Map<str, u64> = Map.new()
+    for i in 0..PROPERTY_ORDER.len() { places.insert(PROPERTY_ORDER[i].clone(), i) }
+    let seen: Set<str> = Set.new()
+    let made: Vec<Made> = Vec.new()
+    for name in candidates {
+        if !seen.insert(name.clone()) { continue }
+        for class in parse_class(name, registry) {
+            let .Some(declaration) = declare(mut tree, theme, class) else { continue }
+            let nodes = [declaration].to_vec()
+            let (properties, declarations) = property_places(tree, nodes, places)
+            if class.important || important { make_important(mut tree, nodes) }
+            let rule = tree.add(.Rule, "", ".${escape(name)}")
+            tree.all[rule].nodes = move nodes
+            let applied = true
+            for variant in class.variants { if applied && !apply_variant(mut tree, rule, variant) { applied = false } }
+            // A theme function that cannot be resolved makes the name invalid, not the whole stylesheet.
+            if !applied || (try { replace_functions(mut tree, theme, rule)?; false } catch { Invalid { .. } => true }) { continue }
+            made.push(Made { rule, name: name.clone(), variants: class.variants.clone(), variant_order: Vec.new(), properties, declarations })
+        }
+    }
+
+    let all: Vec<Variant> = Vec.new()
+    for item in made { for variant in item.variants { all.push(variant.clone()) } }
+    all.sort_by({ (a: Variant, b: Variant) -> std.Ordering => compare_variants(a, b, registry) })
+    for i in 0..made.len() {
+        let order: Vec<u64> = Vec.new()
+        for variant in made[i].variants {
+            let place = variant_place(all, variant, registry)
+            if !order.contains(place) { order.push(place) }
+        }
+        order.sort()
+        order.reverse()
+        made[i].variant_order = move order
+    }
+    made.sort_by({ (a: Made, b: Made) -> std.Ordering => compare_rules(a, b) })
+    made.map { item => item.rule }
+}
+
+/// Makes the declaration of a class.
+priv fn declare(mut tree: Tree, theme: Theme, class: Class) -> Option<u64> {
+    match class.utility {
+        .Property { property, value } => {
+            let .Some(color) = with_modifier(theme, value, class.modifier) else { return .None }
+            .Some(tree.add_declaration(property, color, false))
+        }
+        .Static { root } => {
+            for (name, property, value) in known() { if name == root { return .Some(tree.add_declaration(property, value, false)) } }
+            .None
+        }
+        .Functional { .. } => .None
+    }
+}
+
+/// Applies an opacity such as `/50` to a color. Returns nothing when the modifier is not an opacity.
+priv fn with_modifier(theme: Theme, color: str, modifier: Option<Argument>) -> Option<str> {
+    let .Some(opacity) = modifier else { return .Some(color.clone()) }
+    if opacity.arbitrary { return .Some(with_alpha(color, opacity.text)) }
+    let named = theme.resolve("--opacity-${opacity.text}", false)
+    if named.is_none() && opacity.text.contains(".") { named = theme.resolve("--opacity-${opacity.text.replace(".", "_")}", false) }
+    if named is .Some(alpha) && !alpha.is_empty() { return .Some(with_alpha(color, alpha)) }
+    if is_quarter_step(opacity.text) { .Some(with_alpha(color, "${opacity.text}%")) } else { .None }
+}
+
+/// Whether `text` is a multiple of 0.25, written without needless zeros.
+priv fn is_quarter_step(text: str) -> bool {
+    let parts = text.split(".")
+    if parts.len() > 2 || parts[0].is_empty() || (parts[0].len() > 1 && parts[0].starts_with("0")) { return false }
+    for i in 0..parts[0].len() { if !is_digit(parts[0].byte(i)) { return false } }
+    parts.len() == 1 || parts[1] == "25" || parts[1] == "5" || parts[1] == "75"
+}
+
+/// The places of all properties inside `nodes`, and how many declarations there are. A `--tw-sort`
+/// declaration sets the place by itself.
+priv fn property_places(tree: Tree, nodes: Vec<u64>, places: Map<str, u64>) -> (Vec<u64>, u64) {
+    let found: Vec<u64> = Vec.new()
+    let count: u64 = 0
+    let fixed = false
+    let queue = nodes.clone()
+    let i: u64 = 0
+    while i < queue.len() {
+        let node = tree.all[queue[i]]
+        i = i + 1
+        if node.kind == .Rule || node.kind == .AtRule { for child in node.nodes { queue.push(child) } }
+        if node.kind != .Declaration { continue }
+        count = count + 1
+        if fixed { continue }
+        let place = places.lookup(node.name)
+        if node.name == "--tw-sort" {
+            place = places.lookup(node.value)
+            fixed = place.is_some()
+        }
+        if place is .Some(p) && !found.contains(p) { found.push(p) }
+    }
+    found.sort()
+    (found, count)
+}
+
+priv fn make_important(mut tree: Tree, nodes: Vec<u64>) {
+    for id in nodes {
+        let kind = tree.all[id].kind
+        if kind == .Declaration { tree.all[id].important = true }
+        if kind == .Rule || kind == .AtRule { make_important(mut tree, tree.all[id].nodes.clone()) }
+    }
+}
+
+priv fn compare_rules(a: Made, b: Made) -> std.Ordering {
+    let order = compare_lists(a.variant_order, b.variant_order, true)
+    if order == .Equal { order = compare_lists(a.properties, b.properties, false) }
+    if order == .Equal { order = b.declarations.cmp(a.declarations) }
+    if order == .Equal { order = compare_names(a.name, b.name) }
+    order
+}
+
+/// Compares two lists by their first difference. `short_first` says where a list goes that is the
+/// start of the other one.
+priv fn compare_lists(a: Vec<u64>, b: Vec<u64>, short_first: bool) -> std.Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { return a[i].cmp(b[i]) } }
+    if short_first { a.len().cmp(b.len()) } else { b.len().cmp(a.len()) }
+}
+
+/// Compares two class names, with the numbers in them as numbers: `p-2` comes before `p-10`.
+priv fn compare_names(a: str, b: str) -> std.Ordering {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        if is_digit(a.byte(i)) && is_digit(b.byte(i)) {
+            let order = compare_numbers(a[i..digits_end(a, i)], b[i..digits_end(b, i)])
+            if order != .Equal { return order }
+        } else if a.byte(i) != b.byte(i) { return a.byte(i).cmp(b.byte(i)) }
+        i = i + 1
+    }
+    a.len().cmp(b.len())
+}
+
+priv fn digits_end(text: str, start: u64) -> u64 {
+    let end = start
+    while is_digit(at(text, end)) { end = end + 1 }
+    end
+}
+
+priv fn compare_numbers(a: str, b: str) -> std.Ordering {
+    let x = without_zeros(a)
+    let y = without_zeros(b)
+    if x.len() != y.len() { return x.len().cmp(y.len()) }
+    if x != y { x.cmp(y) } else { a.cmp(b) }
+}
+
+priv fn without_zeros(digits: str) -> str {
+    let start: u64 = 0
+    while at(digits, start) == '0' { start = start + 1 }
+    digits[start..digits.len()].clone()
+}
