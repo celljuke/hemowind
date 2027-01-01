@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="62 10 360 372" role="img" aria-label="Hemo, the Hemowind mascot: a drop of blood with flying goggles and a scarf in the wind"><defs><linearGradient id="hw-body" x1=".2" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#ff5a62"/><stop offset="1" stop-color="#c8102e"/></linearGradient></defs>
+  <g stroke="#3b0613" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">
+    <g><path d="M268 292 C306 284 322 316 352 306 C368 301 380 292 392 296 C386 312 388 322 394 336 C372 334 360 348 336 346 C306 344 292 326 262 326 Z" fill="#f2a93b"/></g>
+    <g><path d="M266 276 C300 252 322 276 350 258 C364 249 374 238 388 236 C386 252 392 264 400 274 C380 276 370 294 346 300 C316 307 296 296 266 308 Z" fill="#ffc857"/></g>
+    <path d="M300 34 C262 40 232 66 196 92 C140 132 92 176 92 244 C92 314 142 364 206 364 C272 364 318 314 316 246 C314 186 262 150 266 98 C268 72 282 50 300 34 Z" fill="url(#hw-body)"/>
+  </g>
+  <path d="M262 70 C236 82 214 98 192 114 C150 143 110 184 108 240" fill="none" stroke="#ff9aa0" stroke-width="9" stroke-linecap="round" opacity=".75"/>
+  <g stroke="#3b0613" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M97 276 C140 306 262 308 313 268 C316 284 312 300 305 312 C256 344 152 342 107 310 C101 300 98 288 97 276 Z" fill="#ffc857"/>
+    <path d="M150 297 L146 328 M200 303 L199 335 M250 297 L255 328" fill="none" stroke="#f2a93b" stroke-width="10" stroke-linecap="butt"/>
+    <path d="M97 276 C140 306 262 308 313 268 C316 284 312 300 305 312 C256 344 152 342 107 310 C101 300 98 288 97 276 Z" fill="none"/>
+    <path d="M128 156 C176 184 238 182 274 168" fill="none" stroke-width="20"/>
+    <path d="M128 156 C176 184 238 182 274 168" fill="none" stroke="#8a4b2a" stroke-width="7"/>
+    <ellipse cx="149" cy="151" rx="33" ry="28" transform="rotate(-16 149 151)" fill="#ffe9d2"/>
+    <ellipse cx="217" cy="157" rx="35" ry="29" transform="rotate(4 217 157)" fill="#ffe9d2"/>
+  </g>
+  <path d="M131 155 L147 136 M142 162 L162 139 M198 162 L216 142 M210 168 L232 144" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+  <g>
+    <ellipse cx="139" cy="222" rx="15" ry="20" fill="#3b0613"/><ellipse cx="209" cy="225" rx="16" ry="21" fill="#3b0613"/>
+    <circle cx="134" cy="214" r="5.5" fill="#fff"/><circle cx="203" cy="217" r="6" fill="#fff"/>
+  </g>
+  <ellipse cx="114" cy="250" rx="12" ry="8" fill="#ff8f8f" opacity=".8"/><ellipse cx="246" cy="253" rx="15" ry="9" fill="#ff8f8f" opacity=".8"/>
+  <path d="M154 246 C160 268 186 268 191 247 C180 251 165 251 154 246 Z" fill="#3b0613" stroke="#3b0613" stroke-width="6" stroke-linejoin="round"/>
+</svg>
