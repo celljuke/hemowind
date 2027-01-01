@@ -1,13 +1,15 @@
 namespace hemowind.cabi
 
-/// Writes CSS to `out` and returns its byte length. A result larger than `out` means that
-/// nothing was written and the caller must retry with that much room. -1 means invalid UTF-8.
+/// Compiles `css` for `candidates`, a list separated by NUL bytes. Writes the result to `out` and
+/// returns its byte length. A length larger than `out` means that nothing was written and the
+/// caller must retry with that much room. -1 means that an input is not valid UTF-8.
 @export("hemowind_compile")
-pub fn c_compile(source: [u8], mut out: [u8]) -> i64 {
-    let text = try { source.to_str()? } catch { std.Malformed { .. } => { return -1 } }
-    let css = hemowind.compile(text)
-    if css.len() <= out.len() {
-        for i in 0..css.len() { out[i] = css.byte(i) }
+pub fn c_compile(css: [u8], candidates: [u8], mut out: [u8]) -> i64 {
+    let input = try { css.to_str()? } catch { std.Malformed { .. } => { return -1 } }
+    let names = try { candidates.to_str()? } catch { std.Malformed { .. } => { return -1 } }
+    let result = hemowind.compile(input, names.split("\0").view_of())
+    if result.len() <= out.len() {
+        for i in 0..result.len() { out[i] = result.byte(i) }
     }
-    css.len().to_i64()
+    result.len().to_i64()
 }
