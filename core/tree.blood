@@ -1,0 +1,102 @@
+namespace hemowind
+
+/// What a [[Node]] stands for, and how it uses `name` and `value`.
+@derive(Copy, Eq) priv enum Kind {
+    /// `value` is the selector.
+    Rule,
+    /// `name` includes the `@`. `value` is the text between the name and the body.
+    AtRule,
+    Declaration,
+    /// `value` is the text between `/*` and `*/`.
+    Comment,
+    /// Prints nothing. `name` says what is special about the nodes inside: [[THEME]], [[REFERENCE]] or nothing.
+    Context,
+    /// Holds nodes that print at the end of the stylesheet, outside any rule.
+    AtRoot,
+}
+
+/// Marks nodes that came from `@theme`.
+priv const THEME: str = "theme"
+/// Marks nodes that are read but never printed.
+priv const REFERENCE: str = "reference"
+
+priv struct Node { kind: Kind, name: str, value: str, important: bool, nodes: Vec<u64> }
+
+/// A stylesheet. Nodes live in one list and refer to each other by position, so a node can be
+/// moved or shared without copying what is inside it.
+priv struct Tree { all: Vec<Node> }
+
+fn Tree.add(mut tree: Tree, kind: Kind, name: str, value: str) -> u64 {
+    tree.all.push(Node { kind, name: name.clone(), value: value.clone(), important: false, nodes: Vec.new() })
+    tree.all.len() - 1
+}
+
+fn Tree.add_declaration(mut tree: Tree, property: str, value: str, important: bool) -> u64 {
+    let id = tree.add(.Declaration, property, value)
+    tree.all[id].important = important
+    id
+}
+
+/// Adds a rule, or an at-rule when `prelude` starts with `@`.
+fn Tree.add_rule(mut tree: Tree, prelude: str) -> u64 {
+    if at(prelude, 0) != '@' { return tree.add(.Rule, "", prelude) }
+    // Tailwind skips the first five bytes too. It assumes that no at-rule is shorter than `@page`.
+    let end: u64 = 5
+    while end < prelude.len() && !is_any(prelude.byte(end), " \t(") { end = end + 1 }
+    if end > prelude.len() { end = prelude.len() }
+    tree.add(.AtRule, prelude[0..end].trim(), prelude[end..prelude.len()].trim())
+}
+
+/// Adds a context around `nodes`.
+fn Tree.add_context(mut tree: Tree, name: str, move nodes: Vec<u64>) -> u64 {
+    let id = tree.add(.Context, name, "")
+    tree.all[id].nodes = move nodes
+    id
+}
+
+fn Tree.is_at_rule(tree: Tree, id: u64, name: str) -> bool {
+    tree.all[id].kind == .AtRule && tree.all[id].name == name
+}
+
+/// Prints the nodes inside `id` the way Tailwind does. Contexts print nothing.
+fn Tree.print(tree: Tree, id: u64) -> str {
+    let out = ""
+    for child in tree.all[id].nodes { print_node(tree, child, 0, mut out) }
+    out
+}
+
+priv fn print_node(tree: Tree, id: u64, depth: u64, mut out: str) {
+    let node = tree.all[id]
+    if node.kind == .Context || node.kind == .AtRoot { return }
+    for _ in 0..depth { out.push("  ") }
+    match node.kind {
+        .Declaration => {
+            out.push(node.name)
+            out.push(": ")
+            out.push(node.value)
+            out.push(if node.important { " !important;\n" } else { ";\n" })
+        }
+        .Comment => {
+            out.push("/*")
+            out.push(node.value)
+            out.push("*/\n")
+        }
+        .AtRule if node.nodes.is_empty() => {
+            out.push(node.name)
+            out.push(" ")
+            out.push(node.value)
+            out.push(";\n")
+        }
+        _ => {
+            if node.kind == .AtRule {
+                out.push(node.name)
+                out.push(" ")
+            }
+            out.push(node.value)
+            out.push(if node.value.is_empty() && node.kind == .AtRule { "{\n" } else { " {\n" })
+            for child in node.nodes { print_node(tree, child, depth + 1, mut out) }
+            for _ in 0..depth { out.push("  ") }
+            out.push("}\n")
+        }
+    }
+}

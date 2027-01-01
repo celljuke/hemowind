@@ -31,16 +31,38 @@ function put(text) {
   return [ptr, bytes.length]
 }
 
-function compile(css, candidates) {
-  const a = put(css)
-  const b = put(candidates.join('\0'))
-  const size = Number(exports.hemowind_compile(...a, ...b, 0, 0))
-  if (size < 0) throw new Error(`hemowind_compile returned ${size}`)
-  const out = alloc(size)
-  exports.hemowind_compile(...a, ...b, out, size)
-  const text = new TextDecoder().decode(new Uint8Array(exports.memory.buffer, out, size).slice())
-  for (const [ptr, length] of [a, b, [out, size]]) if (length) exports.blood_free(ptr, length)
-  return text
+// The first guess at the size of the answer. A bigger answer takes a second call.
+let room = 1 << 16
+
+function call(input) {
+  const [ptr, length] = put(JSON.stringify(input))
+  while (true) {
+    const out = alloc(room)
+    const size = Number(exports.hemowind_compile(ptr, length, out, room))
+    const answer = size <= room && JSON.parse(new TextDecoder().decode(new Uint8Array(exports.memory.buffer, out, size)))
+    exports.blood_free(out, room)
+    if (answer) { exports.blood_free(ptr, length); return answer }
+    room = size
+  }
+}
+
+// Loads imports the way a host does: compile, load what is missing, compile again.
+function compile(test) {
+  const known = test.sheets ?? []
+  const polyfills = test.polyfills ?? 3
+  const input = {
+    css: test.css, candidates: test.candidates, base: known[0]?.from ?? '', sheets: [],
+    fallbacks: { properties: (polyfills & 1) !== 0, color_mix: (polyfills & 2) !== 0 },
+  }
+  while (true) {
+    const answer = call(input)
+    if (!answer.missing?.length) return answer
+    for (const { id, from } of answer.missing) {
+      const sheet = known.find((s) => s.id === id && s.from === from)
+      if (!sheet) throw new Error(`the case has no stylesheet for ${id} from ${from}`)
+      input.sheets.push(sheet)
+    }
+  }
 }
 
 const args = process.argv.slice(2)
@@ -60,17 +82,13 @@ for (const file of readdirSync(casesDir).filter((f) => f.endsWith('.jsonl')).sor
     const test = JSON.parse(line)
     const kind = 'error' in test ? 'error' : test.output === '' ? 'empty' : 'css'
     let got
-    // Imported stylesheets, polyfill options and error messages have no interface yet.
-    if (test.sheets || 'polyfills' in test || kind === 'error') got = { unsupported: true }
-    else {
-      try { got = { output: compile(test.css, test.candidates) } } catch (error) { got = { crash: error.message }; start() }
-    }
-    const ok = got.output === test.output && !got.unsupported && !got.crash
+    try { got = compile(test) } catch (error) { got = { crash: error.message }; start() }
+    const ok = kind === 'error' ? got.error === test.error : got.css === test.output
     for (const counts of [row, total]) { counts[`of ${kind}`]++; if (ok) counts[kind]++ }
     if (ok) passing[name].push(index + 1)
     else if (show !== null && !shown && test.test?.includes(show)) {
       shown = true
-      console.log(`${file}:${index + 1} ${test.test}\n\n--- css\n${test.css}\n--- classes\n${test.candidates.join('\n')}\n--- want\n${test.error ?? test.output}\n--- got\n${got.output ?? JSON.stringify(got)}\n`)
+      console.log(`${file}:${index + 1} ${test.test}\n\n--- css\n${test.css}\n--- classes\n${test.candidates.join('\n')}\n--- want\n${test.error ?? test.output}\n--- got\n${got.css ?? got.error ?? JSON.stringify(got)}\n`)
     }
   })
 }

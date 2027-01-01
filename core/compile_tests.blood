@@ -1,14 +1,65 @@
 namespace hemowind
 
+priv fn run(css: str, candidates: [str]) -> str fails { Invalid, Missing } {
+    compile(Input { css: css.clone(), candidates: candidates.to_vec() })?
+}
+
+priv fn refused(css: str) -> str {
+    try { run(css, [])? } catch {
+        Invalid { message } => message
+        Missing { imports } => "missing $imports"
+    }
+}
+
 test "renders each known class once" {
-    assert compile("@tailwind utilities;", ["flex", "flex", "nope"]) == ".flex {\n  display: flex;\n}\n"
+    assert run("@tailwind utilities;", ["flex", "flex", "nope"])? == ".flex {\n  display: flex;\n}\n"
 }
 
 test "renders nothing for unknown classes" {
-    assert compile("@tailwind utilities;", ["nope"]) == ""
+    assert run("@tailwind utilities;", ["nope"])? == ""
 }
 
 test "scans class names out of HTML" {
     let found = scan("<a class=\"flex hover:block\">")
     assert found.view_of() == ["a", "class", "flex", "hover:block"]
+}
+
+test "returns CSS without Tailwind features unchanged" {
+    assert run("a{b:c}", [])? == "a{b:c}"
+}
+
+test "prints only the theme variables that are used" {
+    let css = "@theme { --a: 1px; --b: var(--a); --c: 2px; @keyframes x { to { top: 0 } } } p { top: var(--b) }"
+    assert run(css, [])? == ":root, :host {\n  --a: 1px;\n  --b: var(--a);\n}\np {\n  top: var(--b);\n}\n"
+}
+
+test "asks for imported stylesheets" {
+    let input = Input { css: "@import 'a.css' layer(x) print;", base: "/p" }
+    let missing = try { compile(input)? } catch { Missing { imports } => "$imports", _ => ? }
+    assert missing == "[Import { id: a.css, from: /p }]"
+    input.sheets.push(Sheet { id: "a.css", from: "/p", base: "/p", css: "b { c: d }" })
+    assert compile(input)? == "@media print {\n  @layer x {\n    b {\n      c: d;\n    }\n  }\n}\n"
+}
+
+test "refuses what it cannot compile yet" {
+    assert refused("a { @apply flex }") == "Hemowind does not support `@apply` yet."
+}
+
+// Tailwind 4.3.5 loses or changes CSS in these four cases.
+test "keeps CSS next to an unused theme" {
+    assert run("@layer theme { @theme { --a: 1px } p { top: 0 } }", [])? == "@layer theme {\n  p {\n    top: 0;\n  }\n}\n"
+}
+
+test "keeps the whole parent selector when it starts with a star" {
+    assert run("@theme {} * > a { &:hover { top: 0 } }", [])? == "* > a:hover {\n  top: 0;\n}\n"
+}
+
+test "keeps used animations next to an empty one" {
+    let css = "@theme { --animate-y: y 1s; @keyframes x {} @keyframes y { to { top: 0 } } } p { animation: var(--animate-y) }"
+    assert run(css, [])?.ends_with("@keyframes y {\n  to {\n    top: 0;\n  }\n}\n")
+}
+
+test "keeps every declaration when two equal at-rules merge" {
+    let css = "@theme {} @page { b { top: 0 } top: 1px; left: 1px }"
+    assert run(css, [])?.contains("left: 1px;")
 }

@@ -1,0 +1,157 @@
+namespace hemowind
+
+/// Where a node sits while [[Found]] goes through the stylesheet.
+@derive(Copy) priv struct Scope {
+    /// Inside a rule or at-rule.
+    nested: bool = false,
+    /// Inside a stylesheet that must not print.
+    in_reference: bool = false,
+}
+
+/// Reads the Tailwind at-rules inside `id`, and removes or replaces them.
+fn Found.read_children(mut found: Found, mut tree: Tree, id: u64, scope: Scope) fails { Invalid } {
+    let nodes: Vec<u64> = Vec.new()
+    for child in tree.all[id].nodes.clone() { found.read(mut tree, child, scope, mut nodes)? }
+    tree.all[id].nodes = move nodes
+}
+
+/// Reads the node `id` and adds what should stay of it to `out`.
+fn Found.read(mut found: Found, mut tree: Tree, id: u64, scope: Scope, mut out: Vec<u64>) fails { Invalid } {
+    let kind = tree.all[id].kind
+    if kind != .AtRule {
+        found.read_children(mut tree, id, Scope {
+            nested: scope.nested || kind != .Context,
+            in_reference: scope.in_reference || (kind == .Context && tree.all[id].name == REFERENCE),
+        })?
+        out.push(id)
+        return
+    }
+    let params = tree.all[id].value.clone()
+    match tree.all[id].name.clone() {
+        "@tailwind" if params.starts_with("utilities") => {
+            if found.utilities.is_some() || scope.in_reference { return }
+            for param in segment(params, ' ') {
+                if !param.starts_with("source(") || param == "source(none)" { continue }
+                if !is_quoted(param[7..param.len() - 1]) { fail Invalid { message: "`source(…)` paths must be quoted." } }
+            }
+            found.utilities = .Some(id)
+            found.any = true
+            out.push(id)
+        }
+        "@source" => {
+            if !tree.all[id].nodes.is_empty() { fail Invalid { message: "`@source` cannot have a body." } }
+            if scope.nested { fail Invalid { message: "`@source` cannot be nested." } }
+            let path = if params.starts_with("not ") { params[4..params.len()].clone() } else { params.clone() }
+            if path.starts_with("inline(") { fail unsupported("@source inline(…)") }
+            if !is_quoted(path) { fail Invalid { message: "`@source` paths must be quoted." } }
+        }
+        "@theme" => {
+            found.any = true
+            found.read_theme(tree, id, params, scope.in_reference)?
+            if found.theme_rule.is_some() { return }
+            let rule = tree.add(.Rule, "", ":root, :host")
+            found.theme_rule = .Some(rule)
+            out.push(rule)
+        }
+        "@media" => {
+            let rest: Vec<str> = Vec.new()
+            for param in segment(params, ' ') {
+                if param.starts_with("source(") { let _ = add_source(mut tree, id, param) }
+                else if param.starts_with("theme(") { add_theme_options(mut tree, id, param[6..param.len() - 1], param.contains("reference"))? }
+                else if param.starts_with("prefix(") { add_theme_options(mut tree, id, param, false)? }
+                else if param == "important" { found.important = true }
+                else if param == "reference" {
+                    let nodes = tree.all[id].nodes.clone()
+                    let context = tree.add_context(REFERENCE, move nodes)
+                    tree.all[id].nodes = [context].to_vec()
+                }
+                else { rest.push(param.clone()) }
+            }
+            if rest.is_empty() {
+                // Only Tailwind's own conditions were there, so the `@media` goes away.
+                for child in tree.all[id].nodes.clone() { found.read(mut tree, child, scope, mut out)? }
+                return
+            }
+            tree.all[id].value = std.text.join(rest, " ")
+            found.read_children(mut tree, id, Scope { nested: true, ..scope })?
+            out.push(id)
+        }
+        "@apply" | "@utility" | "@variant" | "@custom-variant" | "@plugin" | "@config" => { fail unsupported(tree.all[id].name) }
+        _ => {
+            found.read_children(mut tree, id, Scope { nested: true, ..scope })?
+            out.push(id)
+        }
+    }
+}
+
+priv fn unsupported(feature: str) -> Invalid { Invalid { message: "Hemowind does not support `$feature` yet." } }
+
+priv fn is_quoted(text: str) -> bool {
+    (at(text, 0) == '"' && text.ends_with("\"")) || (at(text, 0) == '\'' && text.ends_with("'"))
+}
+
+/// Moves `source()` from an import to the first `@tailwind utilities` inside it.
+priv fn add_source(mut tree: Tree, id: u64, source: str) -> bool {
+    for child in tree.all[id].nodes.clone() {
+        if tree.is_at_rule(child, "@tailwind") && tree.all[child].value == "utilities" {
+            tree.all[child].value = "utilities $source"
+            return true
+        }
+        if add_source(mut tree, child, source) { return true }
+    }
+    false
+}
+
+/// Adds the options of an import, such as `theme(static)`, to each `@theme` inside it.
+priv fn add_theme_options(mut tree: Tree, id: u64, options: str, only_theme: bool) fails { Invalid } {
+    for child in tree.all[id].nodes.clone() {
+        if tree.is_at_rule(child, "@theme") {
+            tree.all[child].value.push(" $options")
+            continue
+        }
+        let kind = tree.all[child].kind
+        if only_theme && kind != .AtRule && kind != .Context {
+            fail Invalid { message: "Files imported with `@import \"…\" theme(reference)` must only contain `@theme` blocks.\nUse `@reference \"…\";` instead." }
+        }
+        add_theme_options(mut tree, child, options, only_theme)?
+    }
+}
+
+fn Found.read_theme(mut found: Found, tree: Tree, id: u64, params: str, in_reference: bool) fails { Invalid } {
+    let options: u8 = if in_reference { IN_REFERENCE } else { 0 }
+    for option in segment(params, ' ') {
+        match option {
+            "reference" => { options = options | IN_REFERENCE }
+            "inline" => { options = options | INLINE }
+            "default" => { options = options | DEFAULT }
+            "static" => { options = options | STATIC }
+            _ if option.starts_with("prefix(") && option.ends_with(")") => {
+                let prefix = option[7..option.len() - 1].clone()
+                for i in 0..prefix.len() {
+                    if prefix.byte(i) < 'a' || prefix.byte(i) > 'z' {
+                        fail Invalid { message: "The prefix \"$prefix\" is invalid. Prefixes must be lowercase ASCII letters (a-z) only." }
+                    }
+                }
+                if !prefix.is_empty() { found.theme.prefix = move prefix }
+            }
+            _ => { }
+        }
+    }
+    for child in tree.all[id].nodes {
+        let node = tree.all[child]
+        if node.kind == .Comment { continue }
+        if tree.is_at_rule(child, "@keyframes") { found.theme.keyframes.push(child) }
+        else if node.kind == .Declaration && node.name.starts_with("--") { found.theme.define(unescape(node.name), node.value, options)? }
+        else { fail Invalid { message: "`@theme` blocks must only contain custom properties or `@keyframes`.\n\n${theme_snippet(tree, child, params)}" } }
+    }
+}
+
+/// Shows the node that does not belong in `@theme`, with a `>` before each of its lines.
+priv fn theme_snippet(tree: Tree, id: u64, params: str) -> str {
+    let text = if params.is_empty() { "  @theme {\n" } else { "  @theme $params {\n" }
+    let body = ""
+    print_node(tree, id, 1, mut body)
+    for line in body.trim_end().split("\n") { text.push("> $line\n") }
+    text.push("  }\n  ")
+    text
+}

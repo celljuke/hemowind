@@ -1,0 +1,100 @@
+namespace hemowind
+
+/// How a theme variable behaves. Options combine with `|`.
+priv const INLINE: u8 = 1
+/// The variable is known but never printed.
+priv const IN_REFERENCE: u8 = 2
+/// Any other definition of the same variable wins, even an earlier one.
+priv const DEFAULT: u8 = 4
+/// The variable prints even when nothing uses it.
+priv const STATIC: u8 = 8
+priv const USED: u8 = 16
+
+priv struct Variable { key: str, value: str, options: u8, removed: bool }
+
+/// The variables and animations that `@theme` blocks define. Names never include the prefix.
+priv struct Theme { prefix: str, variables: Vec<Variable>, positions: Map<str, u64>, keyframes: Vec<u64> }
+
+fn Theme.new() -> Theme {
+    Theme { prefix: "", variables: Vec.new(), positions: Map.new(), keyframes: Vec.new() }
+}
+
+fn Theme.define(mut theme: Theme, key: str, value: str, options: u8) fails { Invalid } {
+    if key.ends_with("-*") {
+        if value != "initial" { fail Invalid { message: "Invalid theme value `$value` for namespace `$key`" } }
+        theme.clear(if key == "--*" { "" } else { key[0..key.len() - 2].clone() })
+    }
+    let existing = theme.positions.lookup(key)
+    if (options & DEFAULT) != 0 && existing is .Some(i) && (theme.variables[i].options & DEFAULT) == 0 { return }
+    if value == "initial" {
+        theme.remove(key)
+    } else if existing is .Some(i) {
+        theme.variables[i].value = value.clone()
+        theme.variables[i].options = options
+    } else {
+        theme.positions.insert(key.clone(), theme.variables.len())
+        theme.variables.push(Variable { key: key.clone(), value: value.clone(), options, removed: false })
+    }
+}
+
+fn Theme.remove(mut theme: Theme, key: str) {
+    if theme.positions.remove(key) is .Some(i) { theme.variables[i].removed = true }
+}
+
+/// Removes every variable that starts with `group`, except those of another namespace that
+/// happens to start the same: clearing `--text` keeps `--text-shadow`.
+fn Theme.clear(mut theme: Theme, group: str) {
+    let others: Vec<str> = match group {
+        "--font" => ["--font-weight", "--font-size"].to_vec()
+        "--inset" => ["--inset-shadow", "--inset-ring"].to_vec()
+        "--text" => ["--text-color", "--text-decoration-color", "--text-decoration-thickness", "--text-indent", "--text-shadow", "--text-underline-offset"].to_vec()
+        "--grid-column" => ["--grid-column-start", "--grid-column-end"].to_vec()
+        "--grid-row" => ["--grid-row-start", "--grid-row-end"].to_vec()
+        _ => Vec.new()
+    }
+    for i in 0..theme.variables.len() {
+        let key = theme.variables[i].key.clone()
+        if !key.starts_with(group) { continue }
+        let keep = false
+        for other in others { if key.starts_with(other) { keep = true } }
+        if !keep && !theme.variables[i].removed { theme.remove(key) }
+    }
+}
+
+/// The name of a theme variable as it appears in CSS.
+fn Theme.prefixed(theme: Theme, key: str) -> str {
+    if theme.prefix.is_empty() { return key.clone() }
+    "--${theme.prefix}-${key[2..key.len()]}"
+}
+
+/// Finds a variable by the name that it has in CSS.
+fn Theme.position(theme: Theme, name: str) -> Option<u64> {
+    let key = unescape(name)
+    if !theme.prefix.is_empty() {
+        let start = "--${theme.prefix}-"
+        if !key.starts_with(start) { return .None }
+        key = "--${key[start.len()..key.len()]}"
+    }
+    theme.positions.lookup(key)
+}
+
+fn Theme.mark_used(mut theme: Theme, name: str) {
+    if theme.position(name) is .Some(i) { theme.variables[i].options = theme.variables[i].options | USED }
+}
+
+fn Theme.value(theme: Theme, key: str) -> Option<str> {
+    if theme.positions.lookup(key) is .Some(i) { return .Some(theme.variables[i].value.clone()) }
+    .None
+}
+
+/// What to write in CSS for the variable `key`: a `var()`, or the value itself when `inline` is set
+/// here or on the variable.
+fn Theme.resolve(theme: Theme, key: str, inline: bool) -> Option<str> {
+    let .Some(i) = theme.positions.lookup(key) else { return .None }
+    let variable = theme.variables[i]
+    if inline || (variable.options & INLINE) != 0 { return .Some(variable.value.clone()) }
+    let name = escape(theme.prefixed(key))
+    // Reference variables are not printed, so their `var()` carries the value as a fallback.
+    if (variable.options & IN_REFERENCE) != 0 && !variable.value.is_empty() { return .Some("var($name, ${variable.value})") }
+    .Some("var($name)")
+}

@@ -1,0 +1,213 @@
+namespace hemowind
+
+/// Why a stylesheet was refused. The text is the same as Tailwind's where it has one.
+@derive(Show) pub struct Invalid { message: str }
+
+/// Reads `css` into `tree` and returns a context that holds the top-level nodes.
+///
+/// Comments are dropped, except that license comments (`/*! ... */`) move to the top. Runs of
+/// whitespace become one space. Custom properties keep their text as written.
+priv fn read_css(mut tree: Tree, css: str) -> u64 fails { Invalid } {
+    let licenses: Vec<u64> = Vec.new()
+    let top = tree.add(.Context, "", "")
+    // The rules that are still open, from the outside in. The first is always `top`.
+    let parents: Vec<u64> = [top].to_vec()
+    // The brackets that still have to close. Only `)` and `}` are tracked.
+    let closing: Vec<u8> = Vec.new()
+    let buffer = std.bytes.Bytes.new()
+    // A byte order mark counts as whitespace.
+    let i: u64 = if css.starts_with("\u{FEFF}") { 3 } else { 0 }
+
+    while i < css.len() {
+        let b = css.byte(i)
+        let parent = parents[parents.len() - 1]
+        let in_parens = !closing.is_empty() && closing[closing.len() - 1] == ')'
+
+        if b == '\r' && at(css, i + 1) == '\n' { }
+        else if b == '\\' {
+            buffer.push_byte(b)
+            i = i + 1
+            if i < css.len() { buffer.push_byte(css.byte(i)) }
+        }
+        else if b == '/' && at(css, i + 1) == '*' {
+            if find(css, "*/", i + 2) is .Some(end) {
+                if at(css, i + 2) == '!' { licenses.push(tree.add(.Comment, "", css[i + 2..end].clone())) }
+                i = end + 1
+            }
+        }
+        else if b == '"' || b == '\'' {
+            let end = checked_string_end(css, i)?
+            buffer.push_str_range(css, i, end + 1 - i)
+            i = end
+        }
+        else if is_space(b) && (is_space(at(css, i + 1)) || (at(css, i + 1) == '\r' && at(css, i + 2) == '\n')) { }
+        else if b == '\n' {
+            if !buffer.is_empty() && !is_space(buffer.byte(buffer.len() - 1)) { buffer.push_byte(' ') }
+        }
+        else if parents.len() == 1 && buffer.is_empty() && starts_with_at(css, "-->", i) { i = i + 2 }
+        else if parents.len() == 1 && buffer.is_empty() && starts_with_at(css, "<!--", i) { i = i + 3 }
+        else if b == '-' && at(css, i + 1) == '-' && buffer.is_empty() {
+            let (declaration, end) = read_custom_property(mut tree, css, i)?
+            tree.all[parent].nodes.push(declaration)
+            i = end
+        }
+        else if b == ';' && !buffer.is_empty() && buffer.byte(0) == '@' {
+            let id = tree.add_rule(take_text(mut buffer))
+            tree.all[parent].nodes.push(id)
+        }
+        else if b == ';' && !in_parens {
+            if !buffer.is_empty() {
+                let id = add_checked_declaration(mut tree, take_text(mut buffer))?
+                tree.all[parent].nodes.push(id)
+            }
+        }
+        else if b == '{' && !in_parens {
+            closing.push('}')
+            let id = tree.add_rule(take_text(mut buffer).trim())
+            tree.all[parent].nodes.push(id)
+            parents.push(id)
+        }
+        else if b == '}' && !in_parens {
+            if closing.is_empty() { fail Invalid { message: "Missing opening {" } }
+            closing.truncate(closing.len() - 1)
+            if !buffer.is_empty() {
+                let text = take_text(mut buffer)
+                let id = if at(text, 0) == '@' { tree.add_rule(text) } else { add_checked_declaration(mut tree, text)? }
+                tree.all[parent].nodes.push(id)
+            }
+            parents.truncate(parents.len() - 1)
+        }
+        else if b == '(' {
+            closing.push(')')
+            buffer.push_byte(b)
+        }
+        else if b == ')' {
+            if !in_parens { fail Invalid { message: "Missing opening (" } }
+            closing.truncate(closing.len() - 1)
+            buffer.push_byte(b)
+        }
+        else if !buffer.is_empty() || !is_space(b) { buffer.push_byte(b) }
+        i = i + 1
+    }
+
+    // The last at-rule or declaration may leave out its semicolon.
+    let rest = take_text(mut buffer)
+    if at(rest, 0) == '@' {
+        let id = tree.add_rule(rest)
+        tree.all[top].nodes.push(id)
+    } else if closing.is_empty() && add_declaration_text(mut tree, rest, find(rest, ":", 0), rest.len()) is .Some(id) {
+        tree.all[top].nodes.push(id)
+    }
+    if !closing.is_empty() && parents.len() > 1 {
+        let open = tree.all[parents[parents.len() - 1]]
+        let prelude = if open.kind == .AtRule { "${open.name} ${open.value}" } else { open.value.clone() }
+        fail Invalid { message: "Missing closing } at $prelude" }
+    }
+    if !licenses.is_empty() {
+        let nodes = tree.all[top].nodes.clone()
+        for id in nodes { licenses.push(id) }
+        tree.all[top].nodes = move licenses
+    }
+    top
+}
+
+/// Empties `buffer` and returns its text.
+priv fn take_text(mut buffer: std.bytes.Bytes) -> str {
+    let bytes = move buffer
+    buffer = std.bytes.Bytes.new()
+    (move bytes).into_str_lossy()
+}
+
+priv fn starts_with_at(s: str, prefix: str, from: u64) -> bool {
+    for i in 0..prefix.len() {
+        if at(s, from + i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+/// Reads the custom property that starts at `start`. Returns it with the position of the last byte
+/// that belongs to it. Its value may hold `;` and `}` as long as they are inside brackets.
+priv fn read_custom_property(mut tree: Tree, css: str, start: u64) -> (u64, u64) fails { Invalid } {
+    let closing: Vec<u8> = Vec.new()
+    let colon: Option<u64> = .None
+    // Where the value ends, without trailing whitespace and comments.
+    let value_end: u64 = 0
+    let j = start + 2
+    let end = css.len()
+    let last = css.len()
+    while j < css.len() {
+        let b = css.byte(j)
+        let open = !closing.is_empty()
+        if b == '\\' { j = j + 1 }
+        else if b == '"' || b == '\'' { j = checked_string_end(css, j)? }
+        else if b == '/' && at(css, j + 1) == '*' {
+            j = if find(css, "*/", j + 2) is .Some(comment_end) { comment_end + 2 } else { j + 1 }
+            continue
+        }
+        else if colon.is_none() && b == ':' { colon = .Some(j - start) }
+        else if b == ';' && !open {
+            end = j
+            last = j
+            break
+        }
+        else if b == '(' { closing.push(')') }
+        else if b == '[' { closing.push(']') }
+        else if b == '{' { closing.push('}') }
+        else if b == '}' && !open {
+            end = j
+            last = j - 1
+            break
+        }
+        else if open && b == closing[closing.len() - 1] { closing.truncate(closing.len() - 1) }
+        if !is_space(b) && b != '\r' { value_end = j + 1 - start }
+        j = j + 1
+    }
+    let text = css[start..end]
+    if add_declaration_text(mut tree, text, colon, std.num.min(value_end, text.len())) is .Some(id) { return (id, last) }
+    fail Invalid { message: "Invalid custom property, expected a value" }
+}
+
+priv fn add_checked_declaration(mut tree: Tree, text: str) -> u64 fails { Invalid } {
+    if add_declaration_text(mut tree, text, find(text, ":", 0), text.len()) is .Some(id) { return id }
+    fail Invalid { message: "Invalid declaration: `${text.trim()}`" }
+}
+
+/// Adds the declaration `text`, whose name ends at `colon`.
+priv fn add_declaration_text(mut tree: Tree, text: str, colon: Option<u64>, value_end: u64) -> Option<u64> {
+    let .Some(split) = colon else { return .None }
+    let property = text[0..split].trim()
+    let flagged = trim_value(text[split + 1..std.num.max(value_end, split + 1)])
+    if flagged.ends_with("!important") {
+        let bang = flagged.len() - 10
+        if !is_escaped(flagged, bang) {
+            return .Some(tree.add_declaration(property, trim_value(flagged[0..bang]), true))
+        }
+    }
+    .Some(tree.add_declaration(property, trim_value(text[split + 1..text.len()]), false))
+}
+
+/// Trims whitespace, but keeps a trailing space that is escaped.
+priv fn trim_value(text: str) -> str {
+    let value = text.trim_start()
+    let trimmed = value.trim_end()
+    if trimmed.len() < value.len() && is_escaped(value, trimmed.len()) { return value[0..trimmed.len() + 1].clone() }
+    trimmed
+}
+
+/// Like [[string_end]], but refuses a string that runs past the end of its line.
+priv fn checked_string_end(css: str, start: u64) -> u64 fails { Invalid } {
+    let i = start + 1
+    while i < css.len() {
+        let b = css.byte(i)
+        if b == '\\' { i = i + 1 }
+        else if b == css.byte(start) { return i }
+        else {
+            let next = if b == ';' { i + 1 } else { i }
+            if at(css, next) == '\n' || (at(css, next) == '\r' && at(css, next + 1) == '\n') {
+                fail Invalid { message: "Unterminated string: ${css[start..next]}${css[start..start + 1]}" }
+            }
+        }
+        i = i + 1
+    }
+    start
+}

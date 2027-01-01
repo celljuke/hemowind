@@ -1,0 +1,277 @@
+namespace hemowind
+
+/// A rule that is open while nested rules are being flattened.
+priv struct OpenRule {
+    selector: str,
+    /// The selector can match nothing, so declarations inside are dropped.
+    dead: bool,
+}
+
+/// Turns nested rules into flat ones and moves at-rules such as `@media` outside the rules.
+priv struct Flattener {
+    /// The context that collects the result.
+    out: u64,
+    rules: Vec<OpenRule>,
+    at_rules: Vec<(str, str)>,
+    /// The rule or at-rule in the result that takes the next node, if it is still open.
+    target: Option<u64>,
+    /// The properties that `target` has so far.
+    properties: Set<str>,
+    /// The rules in the result that may hold the same declaration twice.
+    repeats: Set<u64>,
+    /// The nodes that have an `@scope` somewhere inside.
+    scoped: Set<u64>,
+}
+
+/// Flattens the nodes inside `top` and returns a context with the result.
+priv fn flatten(mut tree: Tree, top: u64) -> u64 {
+    let out = tree.add(.Context, "", "")
+    let state = Flattener { out, rules: Vec.new(), at_rules: Vec.new(), target: .None, properties: Set.new(), repeats: Set.new(), scoped: Set.new() }
+    find_scopes(tree, top, mut state.scoped)
+    for child in tree.all[top].nodes.clone() { state.visit(mut tree, child) }
+    for id in state.repeats.items_view() { drop_repeats(mut tree, id) }
+    out
+}
+
+priv fn find_scopes(tree: Tree, id: u64, mut scoped: Set<u64>) -> bool {
+    let found = false
+    for child in tree.all[id].nodes { if find_scopes(tree, child, mut scoped) { found = true } }
+    if found || tree.is_at_rule(id, "@scope") {
+        scoped.insert(id)
+        return true
+    }
+    false
+}
+
+/// Keeps only the last of each group of equal declarations.
+priv fn drop_repeats(mut tree: Tree, id: u64) {
+    let seen: Set<str> = Set.new()
+    let kept: Vec<u64> = Vec.new()
+    let nodes = tree.all[id].nodes.clone()
+    nodes.reverse()
+    for child in nodes {
+        let node = tree.all[child]
+        if node.kind == .Declaration && !seen.insert("${node.name}\0${node.value}\0${node.important}") { continue }
+        kept.push(child)
+    }
+    kept.reverse()
+    tree.all[id].nodes = move kept
+}
+
+priv fn is_hoistable(name: str) -> bool { name == "@layer" || is_droppable(name) }
+
+/// Whether an at-rule means nothing when it is empty.
+priv fn is_droppable(name: str) -> bool {
+    match name {
+        "@container" | "@media" | "@page" | "@scope" | "@starting-style" | "@supports" | "@view-transition" => true
+        _ => false
+    }
+}
+
+priv fn Flattener.in_dead_rule(state: Flattener) -> bool {
+    !state.rules.is_empty() && state.rules[state.rules.len() - 1].dead
+}
+
+priv fn Flattener.visit_children(mut state: Flattener, mut tree: Tree, id: u64) {
+    for child in tree.all[id].nodes.clone() { state.visit(mut tree, child) }
+}
+
+priv fn Flattener.visit(mut state: Flattener, mut tree: Tree, id: u64) {
+    match tree.all[id].kind {
+        .Rule => state.visit_rule(mut tree, id)
+        .AtRule => state.visit_at_rule(mut tree, id)
+        .Declaration | .Comment => { if !state.in_dead_rule() { state.emit(mut tree, id) } }
+        .Context | .AtRoot => state.visit_children(mut tree, id)
+    }
+}
+
+priv fn Flattener.visit_rule(mut state: Flattener, mut tree: Tree, id: u64) {
+    state.target = .None
+    let selector = tree.all[id].value.clone()
+    if state.rules.is_empty() {
+        if selector.contains("&") {
+            let in_scope = false
+            for (name, _) in state.at_rules { if name == "@scope" { in_scope = true } }
+            let nodes = parse_selector(selector)
+            if replace_nesting(mut nodes, if in_scope { ":where(:scope)" } else { ":scope" }) { selector = print_selector(nodes.view_of()) }
+        }
+        state.rules.push(OpenRule { selector: move selector, dead: false })
+    } else if selector == "&" {
+        state.visit_children(mut tree, id)
+        return
+    } else {
+        let parent = state.rules[state.rules.len() - 1].selector.clone()
+        let all = segment(selector, ',').map { part => nest_selector(part, parent) }
+        let live = all.filter { part => !never_matches(parse_selector(part).view_of()) }
+        let dead = live.is_empty()
+        state.rules.push(OpenRule { selector: std.text.join(if dead { move all } else { move live }, ", "), dead })
+    }
+
+    let has_declaration = false
+    for child in tree.all[id].nodes { if tree.all[child].kind == .Declaration { has_declaration = true } }
+    if has_declaration && !state.in_dead_rule() && !state.scoped.contains(id) {
+        // The rule itself is flat now. What is nested inside it can stay nested.
+        for child in tree.all[id].nodes.clone() { state.emit(mut tree, child) }
+    } else { state.visit_children(mut tree, id) }
+    state.target = .None
+    state.rules.truncate(state.rules.len() - 1)
+}
+
+priv fn Flattener.visit_at_rule(mut state: Flattener, mut tree: Tree, id: u64) {
+    state.target = .None
+    let name = tree.all[id].name.clone()
+    let empty = tree.all[id].nodes.is_empty()
+    if state.in_dead_rule() {
+        // An empty `@layer` still sets the order of layers, so it stays, without the dead selector.
+        if name == "@layer" && empty {
+            let rules = move state.rules
+            state.rules = Vec.new()
+            state.emit(mut tree, id)
+            state.rules = move rules
+            return
+        }
+        if empty || !is_hoistable(name) { return }
+    }
+    if (empty && !is_droppable(name)) || !is_hoistable(name) {
+        state.emit(mut tree, id)
+        return
+    }
+
+    let params = tree.all[id].value.clone()
+    if name == "@scope" {
+        wrap_scope_declarations(mut tree, id)
+        if params.contains("&") || !state.rules.is_empty() {
+            let (resolved, used_parent, matches) = state.resolve_scope(params)
+            if !matches { return }
+            if used_parent {
+                // Rules inside are relative to the scope now, not to the rule around it.
+                let rules = move state.rules
+                state.rules = Vec.new()
+                state.visit_inside(mut tree, id, name, resolved)
+                state.rules = move rules
+                return
+            }
+            params = move resolved
+        }
+    }
+    state.visit_inside(mut tree, id, name, params)
+}
+
+priv fn Flattener.visit_inside(mut state: Flattener, mut tree: Tree, id: u64, name: str, params: str) {
+    state.at_rules.push((name.clone(), params.clone()))
+    state.visit_children(mut tree, id)
+    state.target = .None
+    state.at_rules.truncate(state.at_rules.len() - 1)
+}
+
+/// Puts declarations directly inside `@scope` in a `&` rule. Lightning CSS cannot read them bare.
+priv fn wrap_scope_declarations(mut tree: Tree, id: u64) {
+    let nodes: Vec<u64> = Vec.new()
+    let group: Option<u64> = .None
+    for child in tree.all[id].nodes.clone() {
+        let kind = tree.all[child].kind
+        if kind != .Declaration && kind != .Comment {
+            group = .None
+            nodes.push(child)
+            continue
+        }
+        let rule = if group is .Some(existing) { existing } else {
+            let added = tree.add(.Rule, "", "&")
+            nodes.push(added)
+            added
+        }
+        group = .Some(rule)
+        tree.all[rule].nodes.push(child)
+    }
+    tree.all[id].nodes = move nodes
+}
+
+/// Resolves the selectors of `@scope (start) to (end)`. Returns the new text, whether `start` now
+/// includes the selector of the rule around it, and whether the scope can match anything.
+priv fn Flattener.resolve_scope(state: Flattener, params: str) -> (str, bool, bool) {
+    let groups: Vec<Value> = Vec.new()
+    let in_end = false
+    let used_parent = false
+    let start = ""
+    for value in parse_value(params) {
+        match value {
+            .Word(word) if word == "to" => {
+                in_end = true
+                groups.push(.Word("to"))
+            }
+            .Function { name, args } if name.is_empty() => {
+                let selector = print_value(args.view_of())
+                if !in_end && !state.rules.is_empty() {
+                    let parent = state.rules[state.rules.len() - 1].selector.clone()
+                    selector = std.text.join(segment(selector, ',').map { part => nest_selector(part.trim(), parent) }, ", ")
+                    used_parent = true
+                } else if selector.contains("&") {
+                    selector = nest_selector(selector, if in_end { ":where(:scope)" } else { ":scope" })
+                }
+                if !in_end { start = selector.clone() }
+                let inner: Vec<Value> = Vec.new()
+                inner.push(.Word(move selector))
+                groups.push(.Function { name: "", args: move inner })
+            }
+            other => groups.push(other.clone())
+        }
+    }
+    let matches = !(used_parent && state.in_dead_rule() && never_matches(parse_selector(start).view_of()))
+    (print_value(groups.view_of()), used_parent, matches)
+}
+
+/// Adds `id` to the result, inside copies of the rules and at-rules that are open.
+priv fn Flattener.emit(mut state: Flattener, mut tree: Tree, id: u64) {
+    let is_declaration = tree.all[id].kind == .Declaration
+    if state.target is .Some(target) {
+        if is_declaration && !state.properties.insert(tree.all[id].name.clone()) { state.repeats.insert(target) }
+        tree.all[target].nodes.push(id)
+        return
+    }
+    if state.rules.is_empty() && state.at_rules.is_empty() {
+        if last_child(tree, state.out) is .Some(last) {
+            let before = tree.all[last]
+            let node = tree.all[id]
+            let same = before.kind == .AtRule && node.kind == .AtRule && before.name == node.name && before.value == node.value
+            if same && before.nodes.is_empty() && node.nodes.is_empty() { return }
+        }
+        tree.all[state.out].nodes.push(id)
+        return
+    }
+    state.properties.clear()
+    if is_declaration { state.properties.insert(tree.all[id].name.clone()) }
+
+    // Continue in the last at-rules of the result when they are the same as the open ones.
+    let place = state.out
+    let shared: u64 = 0
+    while shared < state.at_rules.len() && last_child(tree, place) is .Some(last) {
+        let (name, params) = state.at_rules[shared].clone()
+        if !tree.is_at_rule(last, name) || tree.all[last].value != params { break }
+        place = last
+        shared = shared + 1
+    }
+    for (name, params) in state.at_rules.view_of()[shared..state.at_rules.len()] {
+        let added = tree.add(.AtRule, name, params)
+        tree.all[place].nodes.push(added)
+        place = added
+    }
+    if !state.rules.is_empty() {
+        let selector = state.rules[state.rules.len() - 1].selector.clone()
+        let last = last_child(tree, place)
+        if last is .Some(rule) && tree.all[rule].kind == .Rule && tree.all[rule].value == selector {
+            place = rule
+            state.repeats.insert(rule)
+        } else {
+            let added = tree.add(.Rule, "", selector)
+            tree.all[place].nodes.push(added)
+            place = added
+        }
+    }
+    tree.all[place].nodes.push(id)
+    state.target = .Some(place)
+}
+
+priv fn last_child(tree: Tree, id: u64) -> Option<u64> {
+    let count = tree.all[id].nodes.len()
+    if count == 0 { .None } else { .Some(tree.all[id].nodes[count - 1]) }
+}
