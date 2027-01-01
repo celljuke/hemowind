@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+/* Dark mode follows a class on <html>, so the button can change it. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  --color-tea-100: oklch(0.96 0.04 95);
+  --color-tea-500: oklch(0.72 0.15 70);
+  --color-tea-900: oklch(0.28 0.05 50);
+}
+
+@utility card {
+  @apply rounded-3xl bg-white p-6 shadow-sm ring-1 ring-tea-900/10 dark:bg-white/5 dark:ring-white/10;
+}

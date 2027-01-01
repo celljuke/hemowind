@@ -27,3 +27,8 @@ jobs:
       - run: npm run build
       - run: npm run score -- --check
       - run: npm run classes
+      - name: Build the examples
+        run: |
+          for name in html go django rails; do
+            (cd "examples/$name" && "$GITHUB_WORKSPACE/build/hemowind" -i app.css -o dist/app.css)
+          done

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Recipe box</title>
+  <%= stylesheet_link_tag "app" %>
+</head>
+<body class="bg-orange-50 text-orange-950">
+  <main class="mx-auto max-w-4xl px-5 py-16">
+    <h1 class="text-5xl font-extrabold text-paprika">Recipe box</h1>
+    <div class="mt-10 grid gap-5 sm:grid-cols-3">
+      <% @recipes.each do |name, minutes| %>
+        <%= tag.article class: ["rounded-2xl p-6 ring-1 ring-orange-950/10", minutes > 60 ? "bg-paprika text-white" : "bg-white"] do %>
+          <h2 class="text-xl font-bold text-balance"><%= name %></h2>
+          <p class="mt-8 text-sm opacity-75"><%= minutes %> minutes</p>
+        <% end %>
+      <% end %>
+    </div>
+  </main>
+</body>
+</html>

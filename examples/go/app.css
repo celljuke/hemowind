@@ -1,0 +1,5 @@
+@import "tailwindcss";
+
+@theme {
+  --color-gopher: oklch(0.78 0.12 215);
+}

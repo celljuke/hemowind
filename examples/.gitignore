@@ -1,0 +1,6 @@
+dist/
+/*/static/
+rails/app/assets/builds/
+Gemfile.lock
+log/
+tmp/
