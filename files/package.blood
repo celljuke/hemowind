@@ -1,0 +1,2 @@
+/// Finds the files of a project that can hold classes.
+Package { name: "hemowind.files", src: ".", deps: [Dep { name: "hemowind" }] }

@@ -19,11 +19,6 @@ test "renders nothing for unknown classes" {
     assert run("@tailwind utilities;", ["nope"])? == ""
 }
 
-test "scans class names out of HTML" {
-    let found = scan("<a class=\"flex hover:block\">")
-    assert found.view_of() == ["a", "class", "flex", "hover:block"]
-}
-
 test "returns CSS without Tailwind features unchanged" {
     assert run("a{b:c}", [])? == "a{b:c}"
 }

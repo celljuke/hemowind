@@ -9,7 +9,7 @@ namespace hemowind
     Declaration,
     /// `value` is the text between `/*` and `*/`.
     Comment,
-    /// Prints nothing. `name` says what is special about the nodes inside: one of the names below, or nothing.
+    /// Prints nothing. `name` says what is special about the nodes inside: one of the names below, or nothing. For an imported stylesheet, `value` is its folder.
     Context,
     /// Holds nodes that print at the end of the stylesheet, outside any rule.
     AtRoot,

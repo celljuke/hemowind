@@ -28,6 +28,44 @@ priv struct Found {
     /// The classes in `@source inline()`, and those in `@source not inline()`.
     inline: Vec<str> = Vec.new(),
     ignored: Vec<str> = Vec.new(),
+    root: Root = .Default,
+    sources: Vec<Source> = Vec.new(),
+    /// The stylesheet whose import has the `source()` of the first `@tailwind utilities`.
+    source_sheet: Option<u64> = .None,
+}
+
+/// A path or pattern from `@source`, which starts from the folder `base`.
+@derive(std.Json, Eq, Show) pub struct Source { base: str, pattern: str, negated: bool = false }
+
+/// Where to look for files with classes.
+@derive(Eq, Show) pub enum Root {
+    /// The stylesheet does not say, so this is the current folder.
+    Default,
+    /// Only in the sources, because of `source(none)`.
+    None,
+    Folder(Source),
+}
+
+/// The files that a stylesheet wants to search for classes.
+@derive(Eq, Show) pub struct Sources { root: Root, list: Vec<Source> }
+
+/// Reads which files `input` wants to search for classes. Fails like [[compile]].
+pub fn find_sources(input: Input) -> Sources fails { Invalid, Missing } {
+    let tree = Tree { all: Vec.new() }
+    let found = read_input(mut tree, input)?
+    Sources { root: found.root.clone(), list: found.sources.clone() }
+}
+
+/// Reads `input` and its imports into `tree`. The first node holds all of it.
+priv fn read_input(mut tree: Tree, input: Input) -> Found fails { Invalid, Missing } {
+    let top = read_css(mut tree, input.css)?
+    tree.all[top].value = input.base.clone()
+    let missing: Vec<Import> = Vec.new()
+    let imports = resolve_imports(mut tree, top, input.base, input.sheets.view_of(), 0, mut missing)?
+    if !missing.is_empty() { fail Missing { imports: move missing } }
+    let found = Found { theme: Theme.new(), important: false, theme_rule: .None, utilities: .None, any: imports }
+    found.read_children(mut tree, top, Scope { sheet: top })?
+    found
 }
 
 /// Compiles a Tailwind CSS stylesheet to plain CSS. CSS that uses nothing from Tailwind is
@@ -40,13 +78,8 @@ priv struct Found {
 /// supported yet, such as `@plugin`, fails with [[Invalid]] instead of giving wrong CSS.
 pub fn compile(input: Input) -> str fails { Invalid, Missing } {
     let tree = Tree { all: Vec.new() }
-    let top = read_css(mut tree, input.css)?
-    let missing: Vec<Import> = Vec.new()
-    let imports = resolve_imports(mut tree, top, input.base, input.sheets.view_of(), 0, mut missing)?
-    if !missing.is_empty() { fail Missing { imports: move missing } }
-
-    let found = Found { theme: Theme.new(), important: false, theme_rule: .None, utilities: .None, any: imports }
-    found.read_children(mut tree, top, Scope {})?
+    let found = read_input(mut tree, input)?
+    let top: u64 = 0
     let design = Design.new(found.theme, found.important)
     for name in found.ignored { design.ignored.insert(name.clone()) }
     design.add_variants(tree, found.custom_variants.view_of())?
@@ -90,20 +123,4 @@ priv fn add_theme(mut tree: Tree, theme: Theme, top: u64, rule: u64) {
     }
     let context = tree.add_context(THEME, move nodes)
     tree.all[rule].nodes.push(context)
-}
-
-/// Splits text, such as an HTML file, into pieces that could be class names.
-pub fn scan(source: str) -> Vec<str> {
-    let found: Vec<str> = Vec.new()
-    let start: u64 = 0
-    for i in 0..source.len() + 1 {
-        if i < source.len() && is_candidate_byte(source.byte(i)) { continue }
-        if i > start { found.push(source[start..i].clone()) }
-        start = i + 1
-    }
-    found
-}
-
-priv fn is_candidate_byte(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == ':'
 }
