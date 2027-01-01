@@ -1,0 +1,78 @@
+namespace hemowind
+
+/// Whether `text` is a whole number, written without needless zeros.
+priv fn is_whole(text: str) -> bool {
+    // JavaScript, and so Tailwind, cannot tell longer numbers apart.
+    if text.is_empty() || text.len() > 15 || (text.len() > 1 && text.starts_with("0")) { return false }
+    for i in 0..text.len() { if !is_digit(text.byte(i)) { return false } }
+    true
+}
+
+/// Whether `text` is a multiple of 0.25, written without needless zeros.
+priv fn is_quarter_step(text: str) -> bool {
+    let parts = text.split(".")
+    parts.len() <= 2 && is_whole(parts[0]) && (parts.len() == 1 || parts[1] == "25" || parts[1] == "5" || parts[1] == "75")
+}
+
+/// Where the number that starts at `start` ends, or `start` when there is none.
+priv fn number_end(text: str, start: u64) -> u64 {
+    let i = if is_any(at(text, start), "+-") { start + 1 } else { start }
+    let end = digits_end(text, i)
+    if at(text, end) == '.' && is_digit(at(text, end + 1)) { end = digits_end(text, end + 1) }
+    if end == i { return start }
+    if std.text.ascii_lower(at(text, end)) == 'e' {
+        let exponent = if is_any(at(text, end + 1), "+-") { end + 2 } else { end + 1 }
+        if is_digit(at(text, exponent)) { end = digits_end(text, exponent) }
+    }
+    end
+}
+
+priv fn digits_end(text: str, start: u64) -> u64 {
+    let end = start
+    while is_digit(at(text, end)) { end = end + 1 }
+    end
+}
+
+priv const LENGTH_UNITS: str = " cm mm Q in pc pt px em ex ch cap ic rem rex rch rcap ric lh rlh vw vh vmin vmax vb vi svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax "
+
+/// Whether `value` is a length of zero, with or without a unit.
+priv fn is_zero_length(value: str) -> bool {
+    if value == "--spacing(0)" || value == "--spacing(-0)" { return true }
+    let .Some(number) = leading_number(value) else { return false }
+    let unit = value[number_end(value, 0)..value.len()]
+    number == 0.0 && (unit.is_empty() || LENGTH_UNITS.contains(" $unit "))
+}
+
+/// Whether `value` is three numbers, as in `rotate: 1 0 0 45deg`.
+priv fn is_vector(value: str) -> bool {
+    let i: u64 = 0
+    for part in 0..3 {
+        if part > 0 {
+            if at(value, i) != ' ' { return false }
+            while at(value, i) == ' ' { i = i + 1 }
+        }
+        let end = number_end(value, i)
+        if end == i { return false }
+        i = end
+    }
+    i == value.len()
+}
+
+/// Sorts breakpoints by unit, then by size.
+priv fn compare_breakpoints(a: str, b: str) -> std.Ordering {
+    if a == b { return .Equal }
+    let order = breakpoint_group(a).cmp(breakpoint_group(b))
+    if order != .Equal { return order }
+    let x: Option<f64> = try std.num.parse_f64(a[0..number_end(a, 0)])
+    let y: Option<f64> = try std.num.parse_f64(b[0..number_end(b, 0)])
+    if x is .Some(m) && y is .Some(n) { return if m < n { .Less } else if m > n { .Greater } else { .Equal } }
+    a.cmp(b)
+}
+
+/// The unit, or the name of the function.
+priv fn breakpoint_group(width: str) -> str {
+    if find(width, "(", 0) is .Some(paren) { return width[0..paren].clone() }
+    let unit = std.bytes.Bytes.new()
+    for i in 0..width.len() { if !is_digit(width.byte(i)) && width.byte(i) != '.' { unit.push_byte(width.byte(i)) } }
+    (move unit).into_str_lossy()
+}

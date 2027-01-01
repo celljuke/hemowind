@@ -47,3 +47,46 @@ test "ignores a class whose theme value does not exist" {
 test "needs the prefix when the theme has one" {
     assert lines("@theme prefix(tw) {}", ["flex", "tw:flex"])? == [".tw\\:flex {", "display: flex;"]
 }
+
+/// The declarations of one class, when `--spacing` is 4px and `--margin-lg` is 9px.
+priv fn css(class: str) -> str fails { Invalid, Missing } {
+    let found = ""
+    for line in lines("@theme inline{--spacing:4px;--margin-lg:9px}", [class.clone()])? { if line.ends_with(";") { found = if found.is_empty() { line.clone() } else { "$found $line" } } }
+    found
+}
+
+test "takes values from the theme, numbers and brackets" {
+    assert css("m-lg")? == "margin: 9px;"
+    assert css("m-2.5")? == "margin: calc(4px * 2.5);"
+    assert css("m-[3px]")? == "margin: 3px;"
+    assert css("m-(--x)")? == "margin: var(--x);"
+    assert css("z-10")? == "z-index: 10;"
+    assert css("grid-cols-3")? == "grid-template-columns: repeat(3, minmax(0, 1fr));"
+    for name in ["m-2.3", "m-02", "z-1.5", "grid-cols-0", "m-foo", "m"] { assert css(name)? == "" }
+}
+
+test "negates values" {
+    assert css("-m-2")? == "margin: calc(4px * -2);"
+    assert css("-m-lg")? == "margin: calc(9px * -1);"
+    assert css("-z-10")? == "z-index: calc(10 * -1);"
+    assert css("-m-auto")? == ""
+    assert css("-p-2")? == ""
+}
+
+test "reads fractions, and refuses other modifiers" {
+    assert css("w-1/2")? == "width: calc(1 / 2 * 100%);"
+    assert css("flex-1/2")? == "flex: calc(1/2 * 100%);"
+    assert css("aspect-3/2")? == "aspect-ratio: 3/2;"
+    for name in ["m-1/2", "m-lg/50", "m-[3px]/50", "z-10/2", "w-1/x"] { assert css(name)? == "" }
+}
+
+test "sets up the custom properties that a utility needs" {
+    assert lines("", ["touch-pan-x"])?.contains("@property --tw-pan-y {")
+    assert css("-translate-x-full")?.contains("--tw-translate-x: -100%; translate: var(--tw-translate-x) var(--tw-translate-y);")
+}
+
+test "makes one media query for each breakpoint, smallest first" {
+    let widths: Vec<str> = Vec.new()
+    for line in lines("@theme{--breakpoint-b:100px;--breakpoint-a:20px;--breakpoint-c:3em}", ["container"])? { if line.starts_with("max-width") { widths.push(line.clone()) } }
+    assert widths == ["max-width: 3em;", "max-width: 20px;", "max-width: 100px;"]
+}

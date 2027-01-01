@@ -2,7 +2,7 @@
 
 A compiler for Tailwind CSS v4 classes, written in [Blood](https://blood-lang.org). One small program, no Node.
 
-**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It reads every kind of class name and sorts the CSS in Tailwind's order. So far it only knows the utilities `block`, `flex` and `hidden`, the `hover:` variant, and arbitrary ones such as `[color:red]/50` and `[&_p]:flex`. It ignores other classes. Do not use it yet. See [PLAN.md](PLAN.md).
+**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It reads every kind of class name and sorts the CSS in Tailwind's order. It knows most utilities for layout, spacing, sizing, grids and transforms, such as `m-4`, `w-1/2` and `grid-cols-3`. Most utilities for colors, text, borders and shadows are still missing, and so are all variants but `hover:` and arbitrary ones such as `[&_p]:flex`. It ignores classes that it does not know. Do not use it yet. See [PLAN.md](PLAN.md).
 
 ```sh
 echo '<div class="flex hover:block">' | ./build/hemowind
@@ -37,7 +37,7 @@ npm run classes   # whether class names are split like Tailwind CSS does
 - `npm run score -- --check` fails if a case that used to match no longer does. CI runs this.
 - `npm run score -- --update` saves a new baseline after an improvement.
 
-To record cases again, for example for a newer Tailwind CSS, run `npm install` and follow the steps at the top of `tools/record-cases.mjs`, `tools/record-theme.mjs` and `tools/record-classes.mjs`. Cases that need JavaScript plugins or config files are left out.
+To record cases again, for example for a newer Tailwind CSS, run `npm install` and follow the steps at the top of `tools/record-cases.mjs`, `tools/record-theme.mjs` and `tools/record-classes.mjs`. `tools/record-utilities.mjs` makes `core/utility_tables.blood`, the list of utilities that only fill in a value. Cases that need JavaScript plugins or config files are left out.
 
 ### Differences from Tailwind CSS
 

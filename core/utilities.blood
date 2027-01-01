@@ -1,13 +1,61 @@
 namespace hemowind
 
-/// The utilities that work so far, with their declaration.
-priv fn known() -> Vec<(str, str, str)> {
-    [("block", "display", "block"), ("flex", "display", "flex"), ("hidden", "display", "none")].to_vec()
+/// How much a plain number in a class name can go up by, such as the `8` in `p-8`.
+@derive(Copy, Eq) priv enum Step {
+    /// The utility takes no plain numbers.
+    None,
+    Whole,
+    /// Whole, but not 0.
+    Positive,
+    Quarter,
+}
+
+/// A utility that puts its value in a fixed piece of CSS.
+priv struct Pattern {
+    root: str,
+    /// The theme namespaces that it reads, first one first.
+    keys: str,
+    /// Whether `-root-4` works too.
+    negative: bool,
+    /// Whether `root-1/2` is 50%.
+    fractions: bool,
+    /// The value without a dash and value. THEME is the theme variable itself, and nothing means that
+    /// it is not a class.
+    without: str,
+    step: Step,
+    /// How to write a plain number, with VALUE for the number.
+    format: str,
+}
+
+/// The tables, in a form that is quick to search.
+priv struct Tables {
+    templates: Map<str, str>,
+    patterns: Map<str, Pattern>,
+    colors: Map<str, str>,
+    properties: Map<str, str>,
+    places: Map<str, u64>,
+}
+
+fn Tables.new() -> Tables {
+    let tables = Tables { templates: Map.new(), patterns: Map.new(), colors: Map.new(), properties: Map.new(), places: Map.new() }
+    for (name, css) in TEMPLATES { tables.templates.insert(name.clone(), css.clone()) }
+    for pattern in PATTERNS { tables.patterns.insert(pattern.root.clone(), pattern.clone()) }
+    for (root, keys) in COLORS { tables.colors.insert(root.clone(), keys.clone()) }
+    for (name, css) in PROPERTIES { tables.properties.insert(name.clone(), css.clone()) }
+    for i in 0..PROPERTY_ORDER.len() { tables.places.insert(PROPERTY_ORDER[i].clone(), i) }
+    tables
 }
 
 priv fn known_names(prefix: str) -> Registry {
     let registry = Registry { prefix: prefix.clone() }
-    for (name, _, _) in known() { registry.statics.insert(name.clone()) }
+    for (name, _) in TEMPLATES { if !name.contains(" ") { registry.statics.insert(name.clone()) } }
+    registry.statics.insert("container")
+    for pattern in PATTERNS {
+        registry.functionals.insert(pattern.root.clone())
+        if pattern.negative { registry.functionals.insert("-${pattern.root}") }
+    }
+    for (root, _) in COLORS { registry.functionals.insert(root.clone()) }
+    for root in ["flex", "max-w-screen", "start", "-start", "end", "-end", "scale", "-scale", "rotate", "-rotate", "transform"] { registry.functionals.insert(root.clone()) }
     registry.variants.insert("hover", VariantInfo { kind: .Static, order: 1, compounds: STYLE_RULES })
     registry
 }
@@ -28,16 +76,14 @@ priv struct Made {
 /// Ignores names that are not classes.
 priv fn compile_classes(mut tree: Tree, theme: Theme, candidates: [str], important: bool) -> Vec<u64> {
     let registry = known_names(theme.prefix)
-    let places: Map<str, u64> = Map.new()
-    for i in 0..PROPERTY_ORDER.len() { places.insert(PROPERTY_ORDER[i].clone(), i) }
+    let tables = Tables.new()
     let seen: Set<str> = Set.new()
     let made: Vec<Made> = Vec.new()
     for name in candidates {
         if !seen.insert(name.clone()) { continue }
         for class in parse_class(name, registry) {
-            let .Some(declaration) = declare(mut tree, theme, class) else { continue }
-            let nodes = [declaration].to_vec()
-            let (properties, declarations) = property_places(tree, nodes, places)
+            let .Some(nodes) = make_nodes(mut tree, theme, tables, class) else { continue }
+            let (properties, declarations) = property_places(tree, nodes, tables.places)
             if class.important || important { make_important(mut tree, nodes) }
             let rule = tree.add(.Rule, "", ".${escape(name)}")
             tree.all[rule].nodes = move nodes
@@ -66,37 +112,235 @@ priv fn compile_classes(mut tree: Tree, theme: Theme, candidates: [str], importa
     made.map { item => item.rule }
 }
 
-/// Makes the declaration of a class.
-priv fn declare(mut tree: Tree, theme: Theme, class: Class) -> Option<u64> {
+/// Makes what goes inside the rule of a class, or returns nothing when the value is not valid.
+priv fn make_nodes(mut tree: Tree, theme: Theme, tables: Tables, class: Class) -> Option<Vec<u64>> {
     match class.utility {
         .Property { property, value } => {
             let .Some(color) = with_modifier(theme, value, class.modifier) else { return .None }
-            .Some(tree.add_declaration(property, color, false))
+            .Some([tree.add_declaration(property, color, false)].to_vec())
         }
-        .Static { root } => {
-            for (name, property, value) in known() { if name == root { return .Some(tree.add_declaration(property, value, false)) } }
-            .None
+        .Static { root } => if root == "container" { .Some(container(mut tree, theme)) } else { tables.fill(mut tree, theme, root, "") }
+        .Functional { root, value } => {
+            if tables.colors.lookup(root) is .Some(keys) {
+                let .Some(argument) = value else { return .None }
+                let .Some(color) = color_value(theme, argument, class.modifier, keys) else { return .None }
+                return tables.fill(mut tree, theme, "$root *", color)
+            }
+            let negative = root.starts_with("-")
+            let name = if negative { root[1..root.len()].clone() } else { root.clone() }
+            if tables.patterns.lookup(name) is .Some(pattern) { return tables.fill_pattern(mut tree, theme, pattern, value, class.modifier, negative) }
+            tables.special(mut tree, theme, name, value, class.modifier, negative)
         }
-        .Functional { .. } => .None
     }
+}
+
+/// Makes the nodes of the template `key`, with `value` in the place of VALUE.
+fn Tables.fill(tables: Tables, mut tree: Tree, theme: Theme, key: str, value: str) -> Option<Vec<u64>> {
+    let .Some(css) = tables.templates.lookup(key) else { return .None }
+    let first = tree.all.len()
+    let top = try { read_css(mut tree, css)? } catch { Invalid { .. } => { return .None } }
+    for id in first..tree.all.len() {
+        let node = tree.all[id].clone()
+        if node.kind == .Declaration {
+            let text = node.value.clone()
+            if text.contains("TIMING") { text = text.replace("TIMING", theme.lookup("", "--default-transition-timing-function").unwrap_or("ease")) }
+            if text.contains("DURATION") { text = text.replace("DURATION", theme.lookup("", "--default-transition-duration").unwrap_or("0s")) }
+            // Not the same as an empty value in CSS: `var(--x, )` needs the space.
+            tree.all[id].value = if text.is_empty() { " " } else { text.replace("VALUE", value) }
+        }
+        if node.kind != .AtRule || node.name != "@needs" { continue }
+        let rules: Vec<u64> = Vec.new()
+        for name in node.value.split(" ") {
+            let rule = tree.add(.AtRule, "@property", name)
+            let .Some(contents) = tables.properties.lookup(name) else { return .None }
+            let inside = try { read_css(mut tree, contents)? } catch { Invalid { .. } => { return .None } }
+            tree.all[rule].nodes = tree.all[inside].nodes.clone()
+            rules.push(rule)
+        }
+        tree.all[id] = Node { kind: .AtRoot, name: "", value: "", important: false, nodes: move rules }
+    }
+    .Some(tree.all[top].nodes.clone())
+}
+
+fn Tables.fill_pattern(tables: Tables, mut tree: Tree, theme: Theme, pattern: Pattern, argument: Option<Argument>, modifier: Option<Argument>, negative: bool) -> Option<Vec<u64>> {
+    let found: Option<str> = .None
+    if argument is .Some(a) {
+        if a.arbitrary {
+            if modifier.is_some() { return .None }
+            found = .Some(a.text.clone())
+        } else {
+            found = theme_value(theme, a, pattern.keys)
+            // Without this, `w-4` and `w-4/x` would mean the same.
+            if found.is_some() && modifier.is_some() && a.fraction.is_none() { return .None }
+            if found.is_none() && pattern.fractions && a.fraction is .Some(fraction) {
+                let parts = fraction.split("/")
+                if !is_whole(parts[0]) || !is_whole(parts[1]) { return .None }
+                found = .Some("calc(${parts[0]} / ${parts[1]} * 100%)")
+            }
+            if found.is_none() {
+                let number = plain_value(theme, pattern, a, negative)
+                // Only a ratio such as `aspect-3/2` can use what comes after the slash.
+                if modifier.is_some() && !(number is .Some(n) && n.contains("/")) { return .None }
+                // These write the minus themselves.
+                if negative && number is .Some(n) && writes_minus(pattern) { return tables.fill_value(mut tree, theme, pattern.root, n) }
+                found = number
+            }
+            if found.is_none() && !negative { return tables.fill(mut tree, theme, "${pattern.root} ${a.text}", "") }
+        }
+    } else if modifier.is_none() {
+        found = match pattern.without {
+            "" => .None
+            "THEME" => theme.lookup("", pattern.keys)
+            "BORDER_WIDTH" => .Some(theme.value("--default-border-width").unwrap_or("1px"))
+            text => .Some(text.clone())
+        }
+    }
+    let .Some(value) = found else { return .None }
+    tables.fill_value(mut tree, theme, pattern.root, if negative { space_operators("calc($value * -1)") } else { value })
+}
+
+/// Fills in a value, or uses the simpler CSS that some utilities have for zero.
+fn Tables.fill_value(tables: Tables, mut tree: Tree, theme: Theme, root: str, value: str) -> Option<Vec<u64>> {
+    let zero = "$root (0)"
+    if tables.templates.contains(zero) && is_zero_length(value) { return tables.fill(mut tree, theme, zero, "") }
+    tables.fill(mut tree, theme, "$root *", value)
+}
+
+priv fn theme_value(theme: Theme, argument: Argument, keys: str) -> Option<str> {
+    if keys.is_empty() { return .None }
+    theme.lookup(if argument.fraction is .Some(fraction) { fraction.clone() } else { argument.text.clone() }, keys)
+}
+
+/// Whether [[plain_value]] puts the minus of `-m-4` in the value, instead of a `calc()` around it.
+priv fn writes_minus(pattern: Pattern) -> bool {
+    pattern.step == .Quarter || pattern.root == "mask-linear" || pattern.root == "mask-conic"
+}
+
+/// The CSS value for a plain value that is not in the theme, such as the `8` in `p-8`.
+priv fn plain_value(theme: Theme, pattern: Pattern, argument: Argument, negative: bool) -> Option<str> {
+    let text = argument.text.clone()
+    match pattern.root {
+        "aspect" => {
+            let .Some(ratio) = argument.fraction else { return .None }
+            let parts = ratio.split("/")
+            return if is_quarter_step(parts[0]) && is_quarter_step(parts[1]) { .Some(ratio.clone()) } else { .None }
+        }
+        "mask-linear" | "mask-conic" => {
+            if !is_whole(text) { return .None }
+            let sign = if negative { "-" } else { "" }
+            return .Some(if text == "0" { "0deg" } else if text == "1" { "${sign}1deg" } else { "calc(1deg * $sign$text)" })
+        }
+        "font-stretch" => {
+            if !text.ends_with("%") { return .None }
+            let number: Option<u64> = try std.num.parse_u64(text[0..text.len() - 1])
+            return if number is .Some(n) && n >= 50 && n <= 200 { .Some(text) } else { .None }
+        }
+        _ => { }
+    }
+    let valid = match pattern.step {
+        .None => false
+        .Whole => is_whole(text)
+        .Positive => is_whole(text) && text != "0"
+        .Quarter => is_quarter_step(text)
+    }
+    if !valid { return .None }
+    if pattern.format.starts_with("--spacing(") && theme.lookup("", "--spacing").unwrap_or("").is_empty() { return .None }
+    .Some(pattern.format.replace("VALUE", if negative && pattern.step == .Quarter { "-$text" } else { text }))
+}
+
+/// The utilities that do more than fill in a value.
+fn Tables.special(tables: Tables, mut tree: Tree, theme: Theme, root: str, argument: Option<Argument>, modifier: Option<Argument>, negative: bool) -> Option<Vec<u64>> {
+    if root == "flex" {
+        let .Some(a) = argument else { return .None }
+        let value = a.text.clone()
+        if !a.arbitrary && a.fraction is .Some(fraction) {
+            let parts = fraction.split("/")
+            if !is_whole(parts[0]) || !is_whole(parts[1]) { return .None }
+            value = "calc($fraction * 100%)"
+        } else if modifier.is_some() || (!a.arbitrary && !is_whole(value)) { return .None }
+        return .Some([tree.add_declaration("flex", value, false)].to_vec())
+    }
+    if root == "max-w-screen" {
+        let .Some(a) = argument else { return .None }
+        let width = theme.lookup(a.text, "--breakpoint").unwrap_or("")
+        return if a.arbitrary || width.is_empty() { .None } else { .Some([tree.add_declaration("max-width", width, false)].to_vec()) }
+    }
+    if root == "start" || root == "end" {
+        let .Some(a) = argument else { return .None }
+        let .Some(value) = old_inset(theme, a, modifier, negative) else { return .None }
+        return .Some([tree.add_declaration("inset-inline-$root", value, false)].to_vec())
+    }
+    if modifier.is_some() { return .None }
+    let .Some(a) = argument else { return if root == "transform" { tables.fill(mut tree, theme, "transform ()", "") } else { .None } }
+    if root == "transform" { return if a.arbitrary { tables.fill(mut tree, theme, "transform *", a.text) } else { .None } }
+
+    let value = a.text.clone()
+    if !a.arbitrary {
+        let found = theme.lookup(value, "--$root").unwrap_or("")
+        if found.is_empty() {
+            if !is_whole(value) { return .None }
+            found = if root == "scale" { "$value%" } else { "${value}deg" }
+        }
+        value = move found
+    } else if root == "rotate" && ((a.data_type is .Some(kind) && kind == "vector") || (a.data_type.is_none() && is_vector(value))) {
+        return .Some([tree.add_declaration("rotate", "$value var(--tw-rotate)", false)].to_vec())
+    }
+    if negative { value = "calc($value * -1)" }
+    if root == "rotate" { return .Some([tree.add_declaration("rotate", value, false)].to_vec()) }
+    tables.fill(mut tree, theme, if a.arbitrary { "scale []" } else { "scale *" }, value)
+}
+
+/// The value of `start-4` and `end-4`, the older names of `inset-s-4` and `inset-e-4`. Tailwind writes
+/// some values in another way for these.
+priv fn old_inset(theme: Theme, argument: Argument, modifier: Option<Argument>, negative: bool) -> Option<str> {
+    let value = argument.text.clone()
+    if argument.arbitrary {
+        if modifier.is_some() { return .None }
+    } else if theme_value(theme, argument, "--inset --spacing") is .Some(found) { value = found }
+    else if argument.fraction is .Some(fraction) {
+        let parts = fraction.split("/")
+        if !is_whole(parts[0]) || !is_whole(parts[1]) { return .None }
+        value = "calc($fraction * 100%)"
+    } else {
+        let unit = theme.lookup("", "--spacing").unwrap_or("")
+        if unit.is_empty() || !is_quarter_step(value) { return .None }
+        return .Some("calc($unit * ${if negative { "-" } else { "" }}$value)")
+    }
+    .Some(if negative { "calc($value * -1)" } else { value })
+}
+
+/// As wide as the largest breakpoint that fits.
+priv fn container(mut tree: Tree, theme: Theme) -> Vec<u64> {
+    let nodes = [tree.add_declaration("--tw-sort", "--tw-container-component", false), tree.add_declaration("width", "100%", false)].to_vec()
+    let widths: Vec<str> = Vec.new()
+    for variable in theme.variables {
+        if !variable.removed && (variable.key == "--breakpoint" || variable.key.starts_with("--breakpoint-")) { widths.push(variable.value.clone()) }
+    }
+    widths.sort_by({ (a: str, b: str) -> std.Ordering => compare_breakpoints(a, b) })
+    for width in widths {
+        let declaration = tree.add_declaration("max-width", width, false)
+        nodes.push(wrap(mut tree, "@media", "(width >= $width)", declaration))
+    }
+    nodes
+}
+
+/// The CSS value of a color such as `red-500/50`.
+priv fn color_value(theme: Theme, argument: Argument, modifier: Option<Argument>, keys: str) -> Option<str> {
+    if argument.arbitrary { return with_modifier(theme, argument.text, modifier) }
+    let color = match argument.text {
+        "inherit" | "transparent" => argument.text.clone()
+        "current" => "currentcolor"
+        name => theme.lookup(name, keys).unwrap_or("")
+    }
+    if color.is_empty() { .None } else { with_modifier(theme, color, modifier) }
 }
 
 /// Applies an opacity such as `/50` to a color. Returns nothing when the modifier is not an opacity.
 priv fn with_modifier(theme: Theme, color: str, modifier: Option<Argument>) -> Option<str> {
     let .Some(opacity) = modifier else { return .Some(color.clone()) }
     if opacity.arbitrary { return .Some(with_alpha(color, opacity.text)) }
-    let named = theme.resolve("--opacity-${opacity.text}", false)
-    if named.is_none() && opacity.text.contains(".") { named = theme.resolve("--opacity-${opacity.text.replace(".", "_")}", false) }
-    if named is .Some(alpha) && !alpha.is_empty() { return .Some(with_alpha(color, alpha)) }
+    if theme.lookup(opacity.text, "--opacity") is .Some(alpha) && !alpha.is_empty() { return .Some(with_alpha(color, alpha)) }
     if is_quarter_step(opacity.text) { .Some(with_alpha(color, "${opacity.text}%")) } else { .None }
-}
-
-/// Whether `text` is a multiple of 0.25, written without needless zeros.
-priv fn is_quarter_step(text: str) -> bool {
-    let parts = text.split(".")
-    if parts.len() > 2 || parts[0].is_empty() || (parts[0].len() > 1 && parts[0].starts_with("0")) { return false }
-    for i in 0..parts[0].len() { if !is_digit(parts[0].byte(i)) { return false } }
-    parts.len() == 1 || parts[1] == "25" || parts[1] == "5" || parts[1] == "75"
 }
 
 /// The places of all properties inside `nodes`, and how many declarations there are. A `--tw-sort`
@@ -159,12 +403,6 @@ priv fn compare_names(a: str, b: str) -> std.Ordering {
         i = i + 1
     }
     a.len().cmp(b.len())
-}
-
-priv fn digits_end(text: str, start: u64) -> u64 {
-    let end = start
-    while is_digit(at(text, end)) { end = end + 1 }
-    end
 }
 
 priv fn compare_numbers(a: str, b: str) -> std.Ordering {
