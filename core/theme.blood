@@ -41,10 +41,9 @@ fn Theme.remove(mut theme: Theme, key: str) {
     if theme.positions.remove(key) is .Some(i) { theme.variables[i].removed = true }
 }
 
-/// Removes every variable that starts with `group`, except those of another namespace that
-/// happens to start the same: clearing `--text` keeps `--text-shadow`.
-fn Theme.clear(mut theme: Theme, group: str) {
-    let others: Vec<str> = match group {
+/// The namespaces that start like `group` but hold something else.
+priv fn other_namespaces(group: str) -> Vec<str> {
+    match group {
         "--font" => ["--font-weight", "--font-size"].to_vec()
         "--inset" => ["--inset-shadow", "--inset-ring"].to_vec()
         "--text" => ["--text-color", "--text-decoration-color", "--text-decoration-thickness", "--text-indent", "--text-shadow", "--text-underline-offset"].to_vec()
@@ -52,6 +51,12 @@ fn Theme.clear(mut theme: Theme, group: str) {
         "--grid-row" => ["--grid-row-start", "--grid-row-end"].to_vec()
         _ => Vec.new()
     }
+}
+
+/// Removes every variable that starts with `group`, except those of another namespace that
+/// happens to start the same: clearing `--text` keeps `--text-shadow`.
+fn Theme.clear(mut theme: Theme, group: str) {
+    let others = other_namespaces(group)
     for i in 0..theme.variables.len() {
         let key = theme.variables[i].key.clone()
         if !key.starts_with(group) { continue }
@@ -97,4 +102,25 @@ fn Theme.resolve(theme: Theme, key: str, inline: bool) -> Option<str> {
     // Reference variables are not printed, so their `var()` carries the value as a fallback.
     if (variable.options & IN_REFERENCE) != 0 && !variable.value.is_empty() { return .Some("var($name, ${variable.value})") }
     .Some("var($name)")
+}
+
+/// The variable for `name` in the first of `namespaces` that has it, such as `--margin-4` or else
+/// `--spacing-4`. The namespaces are separated by spaces. An empty `name` stands for `--margin` itself.
+fn Theme.find(theme: Theme, name: str, namespaces: str) -> Option<str> {
+    for group in namespaces.split(" ") {
+        let key = if name.is_empty() { group.clone() } else { "$group-$name" }
+        // `--spacing-1_5` is an older way to write `--spacing-1\.5`.
+        if !theme.positions.contains(key) { key = if name.is_empty() { "" } else { "$group-${name.replace(".", "_")}" } }
+        if !theme.positions.contains(key) { continue }
+        let ignored = false
+        for other in other_namespaces(group) { if key == other || key.starts_with("$other-") { ignored = true } }
+        if !ignored { return .Some(key) }
+    }
+    .None
+}
+
+/// What to write in CSS for the variable that [[Theme.find]] finds.
+fn Theme.lookup(theme: Theme, name: str, namespaces: str) -> Option<str> {
+    let .Some(key) = theme.find(name, namespaces) else { return .None }
+    theme.resolve(key, false)
 }
