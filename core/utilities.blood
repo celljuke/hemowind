@@ -46,8 +46,8 @@ fn Tables.new() -> Tables {
     tables
 }
 
-priv fn known_names(prefix: str) -> Registry {
-    let registry = Registry { prefix: prefix.clone() }
+priv fn known_names(theme: Theme) -> Registry {
+    let registry = Registry { prefix: theme.prefix.clone() }
     for (name, _) in TEMPLATES { if !name.contains(" ") { registry.statics.insert(name.clone()) } }
     registry.statics.insert("container")
     for pattern in PATTERNS {
@@ -59,7 +59,7 @@ priv fn known_names(prefix: str) -> Registry {
     for (name, _) in TEMPLATES { if is_mask_stop(name) { registry.functionals.insert(name[0..name.len() - 5].clone()) } }
     for root in BORDERS { registry.functionals.insert(root.clone()) }
     for root in MIXED { registry.functionals.insert(root.clone()) }
-    registry.variants.insert("hover", VariantInfo { kind: .Static, order: 1, compounds: STYLE_RULES })
+    add_variants(mut registry, theme)
     registry
 }
 
@@ -81,7 +81,7 @@ priv struct Made {
 /// Makes the rules for the class names in `candidates`, in the order that Tailwind prints them.
 /// Ignores names that are not classes.
 priv fn compile_classes(mut tree: Tree, theme: Theme, candidates: [str], important: bool) -> Vec<u64> {
-    let registry = known_names(theme.prefix)
+    let registry = known_names(theme)
     let tables = Tables.new()
     let seen: Set<str> = Set.new()
     let made: Vec<Made> = Vec.new()
@@ -94,28 +94,52 @@ priv fn compile_classes(mut tree: Tree, theme: Theme, candidates: [str], importa
             let rule = tree.add(.Rule, "", ".${escape(name)}")
             tree.all[rule].nodes = move nodes
             let applied = true
-            for variant in class.variants { if applied && !apply_variant(mut tree, rule, variant) { applied = false } }
+            for variant in class.variants { if applied && !apply_variant(mut tree, theme, registry, rule, variant, false) { applied = false } }
             // A theme function that cannot be resolved makes the name invalid, not the whole stylesheet.
             if !applied || (try { replace_functions(mut tree, theme, rule)?; false } catch { Invalid { .. } => true }) { continue }
             made.push(Made { rule, name: name.clone(), variants: class.variants.clone(), variant_order: Vec.new(), properties, declarations })
         }
     }
 
-    let all: Vec<Variant> = Vec.new()
-    for item in made { for variant in item.variants { all.push(variant.clone()) } }
-    all.sort_by({ (a: Variant, b: Variant) -> std.Ordering => compare_variants(a, b, registry) })
+    let places = variant_places(made, registry, theme)
     for i in 0..made.len() {
         let order: Vec<u64> = Vec.new()
-        for variant in made[i].variants {
-            let place = variant_place(all, variant, registry)
-            if !order.contains(place) { order.push(place) }
-        }
+        for text in variant_texts(made[i]) { if places.lookup(text) is .Some(place) && !order.contains(place) { order.push(place) } }
         order.sort()
         order.reverse()
         made[i].variant_order = move order
     }
     made.sort_by({ (a: Made, b: Made) -> std.Ordering => compare_rules(a, b) })
     made.map { item => item.rule }
+}
+
+/// The variants of a class the way they are written, from the inside out.
+priv fn variant_texts(item: Made) -> Vec<str> {
+    if item.variants.is_empty() { return Vec.new() }
+    let sections = segment(item.name, ':')
+    sections.reverse()
+    sections.view_of()[1..item.variants.len() + 1].to_vec()
+}
+
+/// The place of each variant in the order of all variants in use, by the way it is written.
+priv fn variant_places(made: Vec<Made>, registry: Registry, theme: Theme) -> Map<str, u64> {
+    let places: Map<str, u64> = Map.new()
+    let all: Vec<(str, Variant)> = Vec.new()
+    for item in made {
+        let texts = variant_texts(item)
+        for i in 0..texts.len() {
+            if places.contains(texts[i]) { continue }
+            places.insert(texts[i].clone(), 0)
+            all.push((texts[i].clone(), item.variants[i].clone()))
+        }
+    }
+    all.sort_by({ (a: (str, Variant), b: (str, Variant)) -> std.Ordering => compare_variants(a.1, b.1, registry, theme) })
+    let place: u64 = 0
+    for i in 0..all.len() {
+        if i > 0 && !share_place(all[i - 1].1, all[i].1, registry, theme) { place = place + 1 }
+        places.insert(all[i].0.clone(), place)
+    }
+    places
 }
 
 /// Makes what goes inside the rule of a class, or returns nothing when the value is not valid.
@@ -340,7 +364,7 @@ priv fn container(mut tree: Tree, theme: Theme) -> Vec<u64> {
     for variable in theme.variables {
         if !variable.removed && (variable.key == "--breakpoint" || variable.key.starts_with("--breakpoint-")) { widths.push(variable.value.clone()) }
     }
-    widths.sort_by({ (a: str, b: str) -> std.Ordering => compare_breakpoints(a, b) })
+    widths.sort_by({ (a: str, b: str) -> std.Ordering => compare_breakpoints(a, b, false) })
     for width in widths {
         let declaration = tree.add_declaration("max-width", width, false)
         nodes.push(wrap(mut tree, "@media", "(width >= $width)", declaration))

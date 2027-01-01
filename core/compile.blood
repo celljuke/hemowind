@@ -30,7 +30,7 @@ priv struct Found {
 /// Fails with [[Missing]] when `sheets` lacks imported stylesheets. Add them and call this again.
 /// Imports inside those can make it fail again.
 ///
-/// Ignores the classes that do not work yet: see [[known_names]]. Another feature that is not
+/// Ignores the candidates that are not classes, see [[known_names]]. A feature that is not
 /// supported yet, such as `@apply`, fails with [[Invalid]] instead of giving wrong CSS.
 pub fn compile(input: Input) -> str fails { Invalid, Missing } {
     let tree = Tree { all: Vec.new() }

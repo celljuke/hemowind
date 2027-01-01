@@ -64,6 +64,8 @@ pub struct Registry {
     statics: Set<str> = Set.new(),
     functionals: Set<str> = Set.new(),
     variants: Map<str, VariantInfo> = Map.new(),
+    /// The rules that each static variant makes, as in `&:focus` or `@media print`.
+    rules: Map<str, Vec<str>> = Map.new(),
 }
 
 /// Splits `name` into its parts. Returns nothing when it cannot be a class, and several answers when
@@ -279,13 +281,16 @@ pub fn parse_variant(text: str, registry: Registry) -> Option<Variant> {
 /// The rules that `variant` makes, as in [[VariantInfo.compounds]].
 priv fn made_rules(variant: Variant, registry: Registry) -> u8 {
     match variant {
-        .Arbitrary { selector, .. } => {
-            if !selector.starts_with("@") { return if selector.contains("::") { 0 } else { STYLE_RULES } }
-            if selector.starts_with("@media") || selector.starts_with("@supports") || selector.starts_with("@container") { AT_RULES } else { 0 }
-        }
+        .Arbitrary { selector, .. } => rule_kind(selector)
         .Static { root } | .Functional { root, .. } | .Compound { root, .. } => match registry.variants.lookup(root) {
             .Some(info) => info.compounds
             .None => 0
         }
     }
+}
+
+/// Whether `rule` can go inside another variant, and as what: see [[VariantInfo.compounds]].
+priv fn rule_kind(rule: str) -> u8 {
+    if !rule.starts_with("@") { return if rule.contains("::") { 0 } else { STYLE_RULES } }
+    if rule.starts_with("@media") || rule.starts_with("@supports") || rule.starts_with("@container") { AT_RULES } else { 0 }
 }

@@ -1,0 +1,90 @@
+namespace hemowind
+
+/// Compiles one class and returns the rules around its declarations, from the outside in, with `X` for
+/// the class itself.
+priv fn around(theme: Theme, class: str) -> str {
+    let tree = Tree { all: Vec.new() }
+    let found = ""
+    for rule in compile_classes(mut tree, theme, [class.clone()], false) {
+        let top = tree.add(.Context, "", "")
+        tree.all[top].nodes.push(rule)
+        for line in tree.print(flatten(mut tree, top)).split("\n") {
+            if line.ends_with("{") { found = "$found${line.trim().replace(".${escape(class)}", "X")} " }
+        }
+    }
+    found.replace(" {", "").trim().clone()
+}
+
+priv fn sizes() -> Theme fails { Invalid } {
+    let theme = Theme.new()
+    theme.define("--breakpoint-sm", "40rem", 0)?
+    theme.define("--breakpoint-lg", "64rem", 0)?
+    theme.define("--container-sm", "24rem", 0)?
+    theme
+}
+
+test "puts a class in the rule of a built-in variant" {
+    let theme = sizes()?
+    assert around(theme, "focus:flex") == "X:focus"
+    assert around(theme, "hover:flex") == "@media (hover: hover) X:hover"
+    assert around(theme, "dark:flex") == "@media (prefers-color-scheme: dark) X"
+    assert around(theme, "selection:flex") == "X ::selection X::selection"
+    assert around(theme, "*:flex") == ":is(X > *)"
+    for name in ["focus/x:flex", "focus-2:flex", "nope:flex"] { assert around(theme, name) == "" }
+}
+
+test "reads sizes from the theme and from brackets" {
+    let theme = sizes()?
+    assert around(theme, "sm:flex") == "@media (width >= 40rem) X"
+    assert around(theme, "max-lg:flex") == "@media (width < 64rem) X"
+    assert around(theme, "min-[300px]:flex") == "@media (width >= 300px) X"
+    assert around(theme, "@sm:flex") == "@container (width >= 24rem) X"
+    assert around(theme, "@max-sm/main:flex") == "@container main (width < 24rem) X"
+    for name in ["md:flex", "min-md:flex", "min-[var(--x)]:flex", "max-sm/main:flex"] { assert around(theme, name) == "" }
+}
+
+test "sorts sizes so that the closest one wins" {
+    let css = compile(Input { css: "@theme{--breakpoint-lg:64rem;--breakpoint-sm:40rem}@tailwind utilities;", candidates: ["lg:flex", "sm:flex", "max-sm:flex", "max-lg:flex", "min-[50rem]:flex"].to_vec() })?
+    let found: Vec<str> = Vec.new()
+    for line in css.split("\n") { if line.starts_with("@media") { found.push(line[14..line.len() - 3].clone()) } }
+    assert found == ["< 64rem", "< 40rem", ">= 40rem", ">= 50rem", ">= 64rem"]
+}
+
+test "reads values for attributes, positions and features" {
+    let theme = Theme.new()
+    assert around(theme, "aria-checked:flex") == "X[aria-checked=\"true\"]"
+    assert around(theme, "data-[size=large]:flex") == "X[data-size=\"large\"]"
+    assert around(theme, "data-[size=large_i]:flex") == "X[data-size=\"large\" i]"
+    assert around(theme, "nth-3:flex") == "X:nth-child(3)"
+    assert around(theme, "nth-last-of-type-[2n+1]:flex") == "X:nth-last-of-type(2n+1)"
+    assert around(theme, "supports-grid:flex") == "@supports (grid: var(--tw)) X"
+    assert around(theme, "supports-[(a:b)or(c:d)]:flex") == "@supports (a:b) or (c:d) X"
+    for name in ["data-[a=\"b\"_x]:flex", "data-[.x]:flex", "nth-x:flex", "nth-2.5:flex", "aria:flex"] { assert around(theme, name) == "" }
+}
+
+test "combines variants with group, peer, in and has" {
+    let theme = Theme.new()
+    assert around(theme, "group-focus:flex") == ":is(:where(.group):focus X)"
+    assert around(theme, "peer-focus/name:flex") == ":is(:where(.peer\\/name):focus ~ X)"
+    assert around(theme, "group-[.a,.b]:flex") == ":is(:where(.group):is(.a, .b) X)"
+    assert around(theme, "in-focus:flex") == ":where(:focus) X"
+    assert around(theme, "has-[>img]:flex") == "X:has( > img)"
+    assert around(theme, "has-group-focus:flex").starts_with("X:has(:is(:where(.group):focus")
+    for name in ["group-dark:flex", "group-[>img]:flex", "has-before:flex", "has-focus/x:flex"] { assert around(theme, name) == "" }
+}
+
+test "turns a variant around with not" {
+    let theme = sizes()?
+    assert around(theme, "not-focus:flex") == "X:not(:focus)"
+    assert around(theme, "not-hover:flex") == "X:not(:hover) @media not (hover: hover) X"
+    assert around(theme, "not-sm:flex") == "@media not (width >= 40rem) X"
+    assert around(theme, "not-[@media_not_print]:flex") == "@media print X"
+    assert around(theme, "not-@sm/main:flex") == "@container main not (width >= 24rem) X"
+    for name in ["not-before:flex", "not-[@media_a,b]:flex", "not-not-hover:flex", "not-starting:flex"] { assert around(theme, name) == "" }
+}
+
+test "gives before and after some content" {
+    let css = compile(Input { css: "@tailwind utilities;", candidates: ["before:flex"].to_vec() })?
+    assert css.contains("content: var(--tw-content);\n  display: flex;")
+    assert css.contains("@property --tw-content {")
+}

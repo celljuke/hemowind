@@ -59,13 +59,13 @@ priv fn is_vector(value: str) -> bool {
 }
 
 /// Sorts breakpoints by unit, then by size.
-priv fn compare_breakpoints(a: str, b: str) -> std.Ordering {
+priv fn compare_breakpoints(a: str, b: str, largest_first: bool) -> std.Ordering {
     if a == b { return .Equal }
     let order = breakpoint_group(a).cmp(breakpoint_group(b))
     if order != .Equal { return order }
     let x: Option<f64> = try std.num.parse_f64(a[0..number_end(a, 0)])
     let y: Option<f64> = try std.num.parse_f64(b[0..number_end(b, 0)])
-    if x is .Some(m) && y is .Some(n) { return if m < n { .Less } else if m > n { .Greater } else { .Equal } }
+    if x is .Some(m) && y is .Some(n) { return if m == n { .Equal } else if (m < n) != largest_first { .Less } else { .Greater } }
     a.cmp(b)
 }
 
