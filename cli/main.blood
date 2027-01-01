@@ -1,5 +1,8 @@
 namespace hemowind.cli
 
+/// The release workflow checks that the tag of a release has this version.
+priv const VERSION: str = "0.1.0"
+
 priv const HELP: str = "Hemowind compiles Tailwind CSS stylesheets. It looks for class names in the files of the current folder.
 
 Usage: hemowind [-i INPUT] [-o OUTPUT] [--watch]
@@ -10,6 +13,7 @@ Usage: hemowind [-i INPUT] [-o OUTPUT] [--watch]
       --poll MS       How often --watch looks for changes, in milliseconds. This is 250 by default.
       --cwd FOLDER    The folder to work in.
       --silent        Print only errors.
+      --version       Show the version.
   -h, --help          Show this help.
 "
 
@@ -25,6 +29,7 @@ priv struct Options {
     interval: i64 = 250,
     silent: bool = false,
     help: bool = false,
+    version: bool = false,
 }
 
 pub fn main() {
@@ -48,6 +53,10 @@ priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fa
         std.sys.Stdio.write_out(HELP)?
         return
     }
+    if options.version {
+        std.sys.Stdio.write_out("hemowind $VERSION, for Tailwind CSS 4.3.5\n")?
+        return
+    }
     let build = Build { options: move options }
     build.run()?
 }
@@ -66,6 +75,7 @@ priv fn read_options(args: [str]) -> Options needs { std.sys.Fs } fails { Proble
         i = i + 1
         match name {
             "-h" | "--help" => { options.help = true }
+            "--version" => { options.version = true }
             "--silent" => { options.silent = true }
             // Hemowind never stops by itself, which is what `always` asks for.
             "-w" | "--watch" => { options.watch = true }
@@ -76,9 +86,9 @@ priv fn read_options(args: [str]) -> Options needs { std.sys.Fs } fails { Proble
                 }
                 let .Some(text) = value else { fail Problem { message: "$name needs a value." } }
                 match name {
-                    "-i" | "--input" => { options.input = text.clone() }
-                    "-o" | "--output" => { options.output = text.clone() }
-                    "--cwd" => { options.folder = text.clone() }
+                    "-i" | "--input" => { options.input = hemowind.files.from_system(text) }
+                    "-o" | "--output" => { options.output = hemowind.files.from_system(text) }
+                    "--cwd" => { options.folder = hemowind.files.from_system(text) }
                     _ => {
                         let interval: Option<u64> = try std.num.parse_u64(text)
                         if interval is .Some(interval) && interval > 0 && interval < 1000000 { options.interval = interval.to_i64() }
@@ -90,7 +100,7 @@ priv fn read_options(args: [str]) -> Options needs { std.sys.Fs } fails { Proble
             _ => { fail Problem { message: "There is no option $name. Run hemowind --help to see them all." } }
         }
     }
-    let folder: Option<str> = try std.sys.Fs.resolve(options.folder)
+    let folder: Option<str> = hemowind.files.resolve(options.folder)
     if !hemowind.files.is_folder(options.folder) { fail Problem { message: "The folder ${options.folder} does not exist." } }
     options.folder = folder ?? options.folder.clone()
     for path in [options.input.clone(), options.output.clone()] {

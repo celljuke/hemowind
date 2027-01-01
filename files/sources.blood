@@ -27,7 +27,7 @@ priv fn parent(folder: str) -> str {
 
 /// Moves the folders at the start of the pattern to its base.
 priv fn settle(source: hemowind.Source) -> hemowind.Source needs { std.sys.Fs } {
-    let resolved: Option<str> = try std.sys.Fs.resolve(source.base)
+    let resolved: Option<str> = resolve(source.base)
     let base = resolved ?? source.base.clone()
     if source.pattern.starts_with("/") { base = "/" }
     let pattern = ""

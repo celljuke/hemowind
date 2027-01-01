@@ -1,0 +1,7 @@
+@import "tailwindcss";
+@import "./theme.css";
+@source not "./src/skipped.html";
+
+@utility card {
+  @apply rounded-lg p-6 shadow-md;
+}

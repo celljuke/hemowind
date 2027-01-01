@@ -73,3 +73,13 @@ test "matches patterns" {
     let no = [("*.js", "a/b.js"), ("a", "ab"), ("a?c", "a/c"), ("[a-c]x", "dx"), ("[!a]x", "ax"), ("**/a", "ba"), ("a/**/b", "ab")]
     for (pattern, text) in no { assert "$pattern $text ${glob(pattern, text)}" == "$pattern $text false" }
 }
+
+test "turns Windows paths around" {
+    let same = [("C:\\", "/C:"), ("C:\\app\\a b.css", "/C:/app/a b.css"), ("\\\\server\\share\\x", "/UNC/server/share/x"), ("..\\x", "../x")]
+    for (windows, ours) in same {
+        assert from_windows(windows) == ours
+        assert to_windows(ours) == windows
+    }
+    assert from_windows("\\\\?\\C:\\app") == "/C:/app" && from_windows("\\\\?\\UNC\\server\\share") == "/UNC/server/share"
+    assert from_windows("c:/app") == "/c:/app" && from_windows("ab:c") == "ab:c"
+}

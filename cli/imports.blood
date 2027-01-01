@@ -38,7 +38,7 @@ priv fn find_in_package(package: str, rest: str) -> Option<str> needs { std.sys.
 }
 
 priv fn read_package(folder: str) -> Option<std.json.Value> needs { std.sys.Fs } {
-    let text: Option<Vec<u8>> = try std.sys.Fs.read(place(folder, "package.json"))
+    let text: Option<Vec<u8>> = hemowind.files.read(place(folder, "package.json"))
     let .Some(text) = text else { return .None }
     try std.json.decode_value_bytes(text, 100)
 }
@@ -89,8 +89,8 @@ priv fn find_stylesheet(path: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    let real: Option<str> = try std.sys.Fs.resolve(path)
+    let real: Option<str> = hemowind.files.resolve(path)
     let .Some(real) = real else { return false }
-    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(real)
+    let stat: Option<std.sys.Stat> = hemowind.files.stat(real)
     stat is .Some(stat) && stat.kind == .File
 }

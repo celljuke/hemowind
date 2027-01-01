@@ -1,0 +1,116 @@
+# Builds the programs for all systems and tries them. For a tag such as v0.1.0 it also makes a
+# draft release, which someone has to publish by hand.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: [.github/workflows/release.yml, install.sh, tools/package.sh, tests/page.sh, 'tests/page/**', 'cli/**', 'files/**']
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: 0.0.30
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, cpu: x86-64 }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, cpu: generic }
+          - { name: macos-arm64, runner: macos-15, target: macos-arm64, cpu: apple-m1 }
+          # Runs through Rosetta here.
+          - { name: macos-x64, runner: macos-15, target: macos-x64, cpu: x86-64 }
+          - { name: windows-x64, runner: windows-2025, target: windows-x64, cpu: x86-64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld musl-dev
+      - name: Install Blood
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Blood
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD_VERSION -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+          "BLOOD_LICENSES=$env:RUNNER_TEMP\blood" >> $env:GITHUB_ENV
+      - run: tools/package.sh ${{ matrix.name }} ${{ matrix.target }} ${{ matrix.cpu }}
+      - run: tests/page.sh dist/hemowind-${{ matrix.name }}/hemowind${{ runner.os == 'Windows' && '.exe' || '' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hemowind-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum hemowind-* | tee SHA256SUMS.txt && ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist
+
+  # Systems without Blood, Node or Clang.
+  install:
+    needs: checksums
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:12-slim', 'alpine:3.22']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Install and build a page
+        run: |
+          python3 -m http.server 8000 --directory dist &
+          docker run --rm --network host -v "$PWD:/hemowind:ro" -e HEMOWIND_FROM=http://127.0.0.1:8000 ${{ matrix.image }} sh -euc '
+            if command -v apt-get; then apt-get update -qq && apt-get install -y -qq curl ca-certificates; fi >/dev/null
+            sh /hemowind/install.sh
+            sh /hemowind/tests/page.sh /root/.local/bin/hemowind'
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Check that the program has the version of the tag
+        run: |
+          tar -xzf dist/hemowind-linux-x64.tar.gz -C "$RUNNER_TEMP"
+          test "v$("$RUNNER_TEMP/hemowind-linux-x64/hemowind" --version | sed 's/hemowind \(.*\),.*/\1/')" = "$GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "Hemowind ${GITHUB_REF_NAME#v}" --notes-file CHANGELOG.md
