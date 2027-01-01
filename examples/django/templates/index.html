@@ -1,0 +1,22 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Reading list</title>
+  <link rel="stylesheet" href="{% static 'app.css' %}">
+</head>
+<body class="bg-stone-100 text-stone-900">
+  <main class="mx-auto max-w-2xl px-5 py-16">
+    <h1 class="font-serif text-5xl text-leaf">Reading list</h1>
+    <ol class="mt-10 grid gap-3">
+      {% for book in books %}
+      <li class="rounded-xl bg-white p-5 shadow-sm {% if book.done %}opacity-60{% else %}border-l-4 border-leaf{% endif %}">
+        <p class="text-lg font-semibold {% if book.done %}line-through{% endif %}">{{ book.title }}</p>
+        <p class="text-stone-500">{{ book.author }}</p>
+      </li>
+      {% endfor %}
+    </ol>
+  </main>
+</body>
+</html>

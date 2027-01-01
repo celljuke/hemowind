@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Steep, a tea timer</title>
+  <link rel="stylesheet" href="dist/app.css">
+</head>
+<body class="min-h-screen bg-tea-100 font-display text-tea-900 dark:bg-tea-900 dark:text-tea-100">
+  <main class="mx-auto grid max-w-3xl gap-8 px-5 py-12 sm:py-20">
+    <header class="flex items-center justify-between">
+      <h1 class="text-4xl font-black tracking-tight sm:text-6xl">Steep</h1>
+      <button id="theme" class="rounded-full px-4 py-2 font-semibold ring-2 ring-current hover:bg-tea-500/20">Dark</button>
+    </header>
+    <p id="clock" role="timer" class="text-center text-[clamp(5rem,20vw,10rem)] leading-none font-black tabular-nums">3:00</p>
+    <div id="teas" class="grid gap-4 sm:grid-cols-3"></div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

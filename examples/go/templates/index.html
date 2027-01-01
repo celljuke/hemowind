@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Status</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="bg-slate-950 text-slate-100">
+  <main class="mx-auto max-w-xl px-5 py-16">
+    <h1 class="text-4xl font-bold text-gopher">Status</h1>
+    <ul class="mt-8 divide-y divide-white/10 rounded-2xl bg-white/5 ring-1 ring-white/10">
+      {{range .}}
+      <li class="flex items-center gap-3 px-5 py-4">
+        <span class="size-3 rounded-full {{if .Up}}bg-emerald-400{{else}}animate-pulse bg-rose-500{{end}}"></span>
+        <span class="font-medium">{{.Name}}</span>
+        <span class="ml-auto text-sm text-slate-400">{{if .Up}}Working{{else}}Down{{end}}</span>
+      </li>
+      {{end}}
+    </ul>
+  </main>
+</body>
+</html>

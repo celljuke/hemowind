@@ -57,6 +57,8 @@ hemowind -i app.css -o dist/app.css --watch
 
 Leave out `--watch` to build once. `hemowind --help` shows the rest.
 
+The [examples](examples) are small projects for plain HTML, Go, Django and Rails.
+
 ## Small and fast
 
 The official program without Node is 109 MB on Linux. Hemowind is 1.3 MB.

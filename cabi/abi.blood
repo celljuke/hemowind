@@ -13,7 +13,25 @@ namespace hemowind.cabi
 /// caller must retry with that much room.
 @export("hemowind_compile")
 pub fn c_compile(input: [u8], mut out: [u8]) -> i64 {
-    let answer = std.json.encode(run(input))
+    write(std.json.encode(run(input)), mut out)
+}
+
+/// Finds the names in a file that could be classes, for the `candidates` of [[c_compile]]. `input`
+/// is a [[File]] as JSON. Writes a JSON array to `out`, in the same way as [[c_compile]].
+@export("hemowind_scan")
+pub fn c_scan(input: [u8], mut out: [u8]) -> i64 {
+    let names: Vec<str> = try {
+        let file = std.json.decode<File>(input.to_str()?)?
+        hemowind.scan(file.text, file.extension)
+    } catch { _ => Vec.new() }
+    write(std.json.encode(names), mut out)
+}
+
+/// A file to search. `extension` is what follows the last dot of its name, such as `html`.
+@derive(std.Json) priv struct File { text: str, extension: str = "html" }
+
+/// Copies `answer` to `out` if it fits, and returns its length.
+priv fn write(answer: str, mut out: [u8]) -> i64 {
     if answer.len() <= out.len() {
         for i in 0..answer.len() { out[i] = answer.byte(i) }
     }

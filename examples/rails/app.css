@@ -1,0 +1,5 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paprika: oklch(0.58 0.2 30);
+}

@@ -1,0 +1,6 @@
+dist/
+static/
+app/assets/builds/
+Gemfile.lock
+log/
+tmp/

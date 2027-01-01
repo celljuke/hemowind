@@ -1,0 +1,13 @@
+namespace hemowind.cabi
+
+test "finds names in a file and compiles them" {
+    let room = [0u8; 4096]
+    let size = c_scan("{\"text\":\"<p class='flex'>\"}", mut room)
+    assert room[0..size.to_u64()].to_str()? == "[\"class\",\"flex\"]"
+    size = c_scan("not JSON", mut room)
+    assert room[0..size.to_u64()].to_str()? == "[]"
+    size = c_compile("{\"css\":\"@tailwind utilities;\",\"candidates\":[\"flex\"]}", mut room)
+    assert room[0..size.to_u64()].to_str()?.contains("display: flex")
+    // The answer does not fit, so the caller learns its length.
+    assert c_scan("{\"text\":\"flex\"}", mut room[0..2]) == 8
+}

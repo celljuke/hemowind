@@ -15,6 +15,7 @@ tests/page.sh build/hemowind   # builds a small page, and tries --watch
 - `cli/` is the command line program.
 - `cabi/` is the WebAssembly entry point.
 - `checks/` is a small program that `npm run classes` uses. It can also print the class names in a text, or the files that a search finds.
+- `examples/` holds small projects that use Hemowind. CI builds their CSS.
 - `assets/` holds the banner and Hemo, the mascot.
 - `tests/cases/` holds 2,011 cases recorded from Tailwind CSS 4.3.5.
 - `tests/classes/` holds 8,972 class names, with how Tailwind CSS 4.3.5 splits or refuses them.
