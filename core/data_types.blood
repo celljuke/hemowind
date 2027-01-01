@@ -18,6 +18,8 @@ priv fn is_type(value: str, kind: str) -> bool {
         "color" => is_color(value)
         "length" => is_length(value)
         "percentage" => is_number_with(value, "%") || calls_math(value)
+        "integer" => is_whole(value)
+        "ratio" => is_ratio(value) || calls_math(value)
         "number" => is_number_with(value, "") || calls_math(value)
         "angle" => ["deg", "rad", "grad", "turn"].to_vec().any { unit => is_number_with(value, unit) }
         "url" => is_url(value)
@@ -43,6 +45,13 @@ priv fn calls_math(value: str) -> bool {
 priv fn is_number_with(value: str, unit: str) -> bool {
     let end = number_end(value, 0)
     end > 0 && value[end..value.len()] == unit
+}
+
+priv fn is_ratio(value: str) -> bool {
+    let end = number_end(value, 0)
+    let slash = skip_spaces(value, end)
+    let start = skip_spaces(value, slash + 1)
+    end > 0 && at(value, slash) == '/' && number_end(value, start) > start && number_end(value, start) == value.len()
 }
 
 priv fn is_length(value: str) -> bool {

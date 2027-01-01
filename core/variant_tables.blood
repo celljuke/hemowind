@@ -5,7 +5,7 @@ namespace hemowind
 ///
 /// - COMPOUND takes another variant, and CONDITIONS too can be one that makes an at-rule.
 /// - STYLE and AT take a value, and make a selector or an at-rule.
-/// - HOVER and CONTENT add something inside the rule.
+/// - {hover} and {content} add something inside the rule.
 /// - BREAKPOINTS is the place of the breakpoints of the theme.
 priv const VARIANTS: [(str, str); 84] = [
     ("*", ":is(& > *)"),
@@ -21,8 +21,8 @@ priv const VARIANTS: [(str, str); 84] = [
     ("placeholder", "&::placeholder"),
     ("backdrop", "&::backdrop"),
     ("details-content", "&::details-content"),
-    ("before", "CONTENT &::before"),
-    ("after", "CONTENT &::after"),
+    ("before", "{content}&::before"),
+    ("after", "{content}&::after"),
     ("first", "&:first-child"),
     ("last", "&:last-child"),
     ("only", "&:only-child"),
@@ -50,7 +50,7 @@ priv const VARIANTS: [(str, str); 84] = [
     ("read-only", "&:read-only"),
     ("empty", "&:empty"),
     ("focus-within", "&:focus-within"),
-    ("hover", "HOVER"),
+    ("hover", "{hover}"),
     ("focus", "&:focus"),
     ("focus-visible", "&:focus-visible"),
     ("active", "&:active"),

@@ -2,14 +2,14 @@
 
 A compiler for Tailwind CSS v4 classes, written in [Blood](https://blood-lang.org). One small program, no Node.
 
-**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It reads every kind of class name and sorts the CSS in Tailwind's order. It knows all utilities that Tailwind has built in, such as `m-4`, `text-sm/6`, `bg-red-500/50` and `shadow-lg`. It also knows all built-in variants, such as `hover:`, `md:`, `dark:`, `@sm:`, `group-hover:` and `not-disabled:`. `@apply`, `@utility` and `@custom-variant` do not work yet. It ignores classes that it does not know. Do not use it yet. See [PLAN.md](PLAN.md).
+**Status: early.** It reads Tailwind stylesheets: imports, `@theme`, prefixes, `--theme()`, `--spacing()`, `--alpha()` and nested rules. It reads every kind of class name and sorts the CSS in Tailwind's order. It knows all utilities that Tailwind has built in, such as `m-4`, `text-sm/6`, `bg-red-500/50` and `shadow-lg`. It also knows all built-in variants, such as `hover:`, `md:`, `dark:`, `@sm:`, `group-hover:` and `not-disabled:`. You can write your own CSS with `@apply`, `@utility`, `@custom-variant`, `@variant` and `@source inline()`, and old `theme(colors.red.500)` paths still work. JavaScript plugins and config files (`@plugin` and `@config`) do not work, and it cannot search your files for class names yet. It ignores classes that it does not know. Do not use it yet. See [PLAN.md](PLAN.md).
 
 ```sh
 echo '<div class="flex hover:block">' | ./build/hemowind
 ./build/hemowind page.html app.css
 ```
 
-The second form also compiles your stylesheet. For now its imports must be file paths: `@import "tailwindcss"` is not built in yet. A Tailwind feature that does not work yet, such as `@apply`, stops with an error instead of giving wrong CSS.
+The second form also compiles your stylesheet. For now its imports must be file paths: `@import "tailwindcss"` is not built in yet. A Tailwind feature that does not work, such as `@plugin`, stops with an error instead of giving wrong CSS.
 
 ## Develop
 
@@ -37,7 +37,7 @@ npm run classes   # whether class names are split like Tailwind CSS does
 - `npm run score -- --check` fails if a case that used to match no longer does. CI runs this.
 - `npm run score -- --update` saves a new baseline after an improvement.
 
-To record cases again, for example for a newer Tailwind CSS, run `npm install` and follow the steps at the top of `tools/record-cases.mjs`, `tools/record-theme.mjs` and `tools/record-classes.mjs`. `tools/record-utilities.mjs` makes `core/utility_tables.blood`, the list of utilities that only fill in a value. Cases that need JavaScript plugins or config files are left out.
+To record cases again, for example for a newer Tailwind CSS, run `npm install` and follow the steps at the top of `tools/record-cases.mjs`, `tools/record-theme.mjs` and `tools/record-classes.mjs`. `tools/record-utilities.mjs` makes `core/utility_tables.blood`, the list of utilities that only fill in a value, and `tools/record-old-theme.mjs` makes `core/old_theme_table.blood`, the theme values of Tailwind CSS v3. Cases that need JavaScript plugins or config files are left out.
 
 ### Differences from Tailwind CSS
 

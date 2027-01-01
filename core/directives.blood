@@ -42,8 +42,13 @@ fn Found.read(mut found: Found, mut tree: Tree, id: u64, scope: Scope, mut out: 
             if !tree.all[id].nodes.is_empty() { fail Invalid { message: "`@source` cannot have a body." } }
             if scope.nested { fail Invalid { message: "`@source` cannot be nested." } }
             let path = if params.starts_with("not ") { params[4..params.len()].clone() } else { params.clone() }
-            if path.starts_with("inline(") { fail unsupported("@source inline(…)") }
+            let inline = path.starts_with("inline(")
+            if inline { path = path[7..path.len() - 1].trim().clone() }
             if !is_quoted(path) { fail Invalid { message: "`@source` paths must be quoted." } }
+            if !inline { return }
+            for source in segment(path[1..path.len() - 1], ' ') {
+                for name in expand_braces(source)? { if params.starts_with("not ") { found.ignored.push(name.clone()) } else { found.inline.push(name.clone()) } }
+            }
         }
         "@theme" => {
             found.any = true
@@ -76,7 +81,26 @@ fn Found.read(mut found: Found, mut tree: Tree, id: u64, scope: Scope, mut out: 
             found.read_children(mut tree, id, Scope { nested: true, ..scope })?
             out.push(id)
         }
-        "@apply" | "@utility" | "@variant" | "@custom-variant" | "@plugin" | "@config" => { fail unsupported(tree.all[id].name) }
+        "@utility" => {
+            if scope.nested { fail Invalid { message: "`@utility` cannot be nested." } }
+            if tree.all[id].nodes.is_empty() { fail Invalid { message: "`@utility $params` is empty. Utilities should include at least one property." } }
+            utility_name(params)?
+            found.custom_utilities.push(id)
+            found.read_children(mut tree, id, Scope { nested: true, ..scope })?
+            out.push(id)
+        }
+        // `@variant` used to be the name of `@custom-variant`.
+        name if name == "@custom-variant" || (name == "@variant" && !scope.nested && (tree.all[id].nodes.is_empty() || has_slot(tree, id))) => {
+            if scope.nested { fail Invalid { message: "`@custom-variant` cannot be nested." } }
+            let variant = read_variant(tree, id)?
+            for i in 0..found.custom_variants.len() {
+                if found.custom_variants[i].name != variant.name { continue }
+                found.custom_variants[i] = move variant
+                return
+            }
+            found.custom_variants.push(move variant)
+        }
+        "@plugin" | "@config" => { fail unsupported(tree.all[id].name) }
         _ => {
             found.read_children(mut tree, id, Scope { nested: true, ..scope })?
             out.push(id)

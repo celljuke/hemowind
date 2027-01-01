@@ -99,7 +99,7 @@ fn Optimizer.keep(mut state: Optimizer, mut tree: Tree, mut theme: Theme, id: u6
             for child in tree.all[id].nodes.clone() { state.keep(mut tree, mut theme, child, copy, inner) }
             if name == "@keyframes" && place.in_theme { state.theme_keyframes.push(copy) }
             let keep = match name {
-                "@layer" | "@charset" | "@custom-media" | "@namespace" | "@import" => true
+                "@layer" | "@charset" | "@custom-media" | "@namespace" | "@import" | "@apply" => true
                 _ => registers || !tree.all[copy].nodes.is_empty()
             }
             if keep { tree.all[into].nodes.push(copy) }

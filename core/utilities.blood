@@ -78,30 +78,56 @@ priv struct Made {
     declarations: u64,
 }
 
+/// Everything that class names can use.
+priv struct Design {
+    registry: Registry,
+    tables: Tables,
+    /// The nodes of each `@utility`, by name. The name of one that takes a value ends in `-*`.
+    utilities: Map<str, Vec<u64>>,
+    /// The node of each `@custom-variant` with a body.
+    bodies: Map<str, u64>,
+    /// The classes that `@source not inline()` turns off.
+    ignored: Set<str>,
+    /// Whether every declaration is `!important`.
+    important: bool,
+}
+
+fn Design.new(theme: Theme, important: bool) -> Design {
+    Design { registry: known_names(theme), tables: Tables.new(), utilities: Map.new(), bodies: Map.new(), ignored: Set.new(), important }
+}
+
 /// Makes the rules for the class names in `candidates`, in the order that Tailwind prints them.
-/// Ignores names that are not classes.
-priv fn compile_classes(mut tree: Tree, theme: Theme, candidates: [str], important: bool) -> Vec<u64> {
-    let registry = known_names(theme)
-    let tables = Tables.new()
+/// Ignores names that are not classes, unless it is for an `@apply`. Then those fail.
+priv fn compile_classes(mut tree: Tree, theme: Theme, design: Design, candidates: [str], for_apply: bool) -> Vec<u64> fails { Invalid } {
     let seen: Set<str> = Set.new()
     let made: Vec<Made> = Vec.new()
+    let parsed: Vec<(str, Vec<Class>)> = Vec.new()
     for name in candidates {
         if !seen.insert(name.clone()) { continue }
-        for class in parse_class(name, registry) {
-            let .Some(nodes) = make_nodes(mut tree, theme, tables, class) else { continue }
-            let (properties, declarations) = property_places(tree, nodes, tables.places)
-            if class.important || important { make_important(mut tree, nodes) }
-            let rule = tree.add(.Rule, "", ".${escape(name)}")
-            tree.all[rule].nodes = move nodes
-            let applied = true
-            for variant in class.variants { if applied && !apply_variant(mut tree, theme, registry, rule, variant, false) { applied = false } }
-            // A theme function that cannot be resolved makes the name invalid, not the whole stylesheet.
-            if !applied || (try { replace_functions(mut tree, theme, rule)?; false } catch { Invalid { .. } => true }) { continue }
-            made.push(Made { rule, name: name.clone(), variants: class.variants.clone(), variant_order: Vec.new(), properties, declarations })
+        let classes: Vec<Class> = if design.ignored.contains(name) { Vec.new() } else { parse_class(name, design.registry) }
+        if classes.is_empty() && for_apply { fail explain_class(mut tree, theme, design, name)? }
+        parsed.push((name.clone(), classes))
+    }
+    for (name, classes) in parsed {
+        let found = false
+        for class in classes {
+            for nodes in make_all(mut tree, theme, design, class) {
+                let (properties, declarations) = property_places(tree, nodes, design.tables.places)
+                if class.important || (design.important && !for_apply) { make_important(mut tree, nodes) }
+                let rule = tree.add(.Rule, "", ".${escape(name)}")
+                tree.all[rule].nodes = nodes.clone()
+                let applied = true
+                for variant in class.variants { if applied && !apply_variant(mut tree, theme, design, rule, variant, false)? { applied = false } }
+                // A theme function that cannot be resolved makes the name invalid, not the whole stylesheet.
+                if !applied || (try { replace_functions(mut tree, theme, rule)?; false } catch { Invalid { .. } => true }) { continue }
+                found = true
+                made.push(Made { rule, name: name.clone(), variants: class.variants.clone(), variant_order: Vec.new(), properties, declarations })
+            }
         }
+        if !found && for_apply { fail explain_class(mut tree, theme, design, name)? }
     }
 
-    let places = variant_places(made, registry, theme)
+    let places = variant_places(made, design.registry, theme)
     for i in 0..made.len() {
         let order: Vec<u64> = Vec.new()
         for text in variant_texts(made[i]) { if places.lookup(text) is .Some(place) && !order.contains(place) { order.push(place) } }
@@ -140,6 +166,22 @@ priv fn variant_places(made: Vec<Made>, registry: Registry, theme: Theme) -> Map
         places.insert(all[i].0.clone(), place)
     }
     places
+}
+
+/// Makes what goes inside the rule of a class, once for the built-in utility and once for each
+/// `@utility` with its name.
+priv fn make_all(mut tree: Tree, theme: Theme, design: Design, class: Class) -> Vec<Vec<u64>> {
+    let all: Vec<Vec<u64>> = Vec.new()
+    if make_nodes(mut tree, theme, design.tables, class) is .Some(nodes) { all.push(nodes) }
+    let (name, value): (str, Option<Argument>) = match class.utility {
+        .Property { .. } => { return all }
+        .Static { root } => (root.clone(), Option.None)
+        .Functional { root, value } => ("$root-*", value.clone())
+    }
+    for id in design.utilities.lookup(name).unwrap_or(Vec.new()) {
+        if design.custom_nodes(mut tree, theme, id, value, class.modifier) is .Some(nodes) { all.push(nodes) }
+    }
+    all
 }
 
 /// Makes what goes inside the rule of a class, or returns nothing when the value is not valid.
@@ -321,6 +363,7 @@ fn Tables.special(tables: Tables, mut tree: Tree, theme: Theme, root: str, argum
     if root == "transform" { return if a.arbitrary { tables.fill(mut tree, theme, "transform *", a.text) } else { .None } }
 
     if root == "font" { return tables.font(mut tree, theme, a) }
+    if root != "scale" && root != "rotate" && root != "duration" { return .None }
     let value = a.text.clone()
     if !a.arbitrary {
         let found = theme.lookup(value, if root == "duration" { "--transition-duration" } else { "--$root" }).unwrap_or("")
