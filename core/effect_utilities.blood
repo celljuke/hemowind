@@ -1,0 +1,172 @@
+namespace hemowind
+
+/// `shadow-lg`, `inset-shadow-sm`, `text-shadow-xs` and `drop-shadow-md`, and the colors of these.
+fn Tables.fill_shadow(tables: Tables, mut tree: Tree, theme: Theme, root: str, argument: Option<Argument>, modifier: Option<Argument>) -> Option<Vec<u64>> {
+    let drop = root == "drop-shadow"
+    let .Some(a) = argument else {
+        let .Some(value) = theme.value("--$root") else { return .None }
+        return tables.fill_shadow_size(mut tree, root, theme, value, if drop { theme.lookup("", "--$root") } else { .None }, modifier, false)
+    }
+    if a.arbitrary {
+        if type_of(a, "color") != "color" { return tables.fill_shadow_size(mut tree, root, theme, a.text, .None, modifier, root == "inset-shadow") }
+    } else {
+        if !drop && (a.text == "none" || a.text == "inherit") { return if modifier.is_some() { .None } else { tables.fill(mut tree, theme, "$root ${a.text}", "") } }
+        let value = theme.value("--$root-${a.text}").unwrap_or("")
+        let resolved = theme.lookup(a.text, "--$root")
+        if !value.is_empty() && (!drop || resolved.is_some()) { return tables.fill_shadow_size(mut tree, root, theme, value, if drop && modifier.is_none() { resolved } else { .None }, modifier, false) }
+    }
+    let keys = match root {
+        "text-shadow" => "--text-shadow-color --color"
+        "drop-shadow" => "--drop-shadow-color --color"
+        _ => "--box-shadow-color --color"
+    }
+    let .Some(color) = color_value(theme, a, modifier, keys) else { return .None }
+    tables.fill(mut tree, theme, if color == "inherit" && !a.arbitrary { "$root inherit" } else { "$root color" }, color)
+}
+
+/// Makes the colors in the shadow `value` changeable: `1px 1px red` becomes
+/// `1px 1px var(--tw-shadow-color, red)`, with the opacity from `modifier` if there is one.
+///
+/// `resolved` is the same shadow as a `var()`, for where `drop-shadow` uses that too.
+fn Tables.fill_shadow_size(tables: Tables, mut tree: Tree, root: str, theme: Theme, value: str, resolved: Option<str>, modifier: Option<Argument>, inset: bool) -> Option<Vec<u64>> {
+    let alpha: Option<str> = .None
+    if modifier is .Some(m) {
+        if !m.arbitrary && !is_quarter_step(m.text) { return .None }
+        alpha = .Some(if m.arbitrary { m.text.clone() } else { "${m.text}%" })
+    }
+    let drop = root == "drop-shadow"
+    let dynamic = false
+    let plain = shadow_colors(value, "--tw-$root-color", .None, drop, inset, mut dynamic)
+    let main = shadow_colors(value, "--tw-$root-color", alpha, drop, inset, mut dynamic)
+    let target = if drop { "--tw-drop-shadow-size" } else if root == "text-shadow" { "text-shadow" } else { "--tw-$root" }
+
+    let .Some(template) = tables.fill(mut tree, theme, "$root size", "") else { return .None }
+    let nodes: Vec<u64> = Vec.new()
+    for id in template {
+        let name = tree.all[id].name.clone()
+        if name == "--tw-drop-shadow" && resolved is .Some(shadow) {
+            tree.all[id].value = drop_shadows(segment(shadow, ','))
+        }
+        if name != target {
+            nodes.push(id)
+            continue
+        }
+        if alpha is .Some(a) { nodes.push(tree.add_declaration("--tw-$root-alpha", a, false)) }
+        // Older browsers cannot change the opacity of a color that is only known later.
+        if dynamic {
+            nodes.push(tree.add_declaration(target, plain, false))
+            let declaration = tree.add_declaration(target, main, false)
+            nodes.push(wrap(mut tree, "@supports", "(color: lab(from red l a b))", declaration))
+        } else { nodes.push(tree.add_declaration(target, main, false)) }
+    }
+    .Some(nodes)
+}
+
+priv fn drop_shadows(shadows: Vec<str>) -> str { std.text.join(shadows.map({ shadow => "drop-shadow($shadow)" }), " ") }
+
+/// Puts the color of each shadow in `value` inside a `var()` for `variable`. Sets `dynamic` when the
+/// result needs an opacity for a color that is not known yet.
+priv fn shadow_colors(value: str, variable: str, alpha: Option<str>, drop: bool, inset: bool, mut dynamic: bool) -> str {
+    let shadows: Vec<str> = Vec.new()
+    for shadow in segment(value, ',') {
+        let changed = shadow_color(shadow.trim(), variable, alpha, mut dynamic)
+        if inset { for part in segment(changed, ',') { shadows.push("inset ${part.trim()}") } } else { shadows.push(move changed) }
+    }
+    if drop { drop_shadows(shadows) } else { std.text.join(shadows, ", ") }
+}
+
+priv fn shadow_color(shadow: str, variable: str, alpha: Option<str>, mut dynamic: bool) -> str {
+    let values = parse_value(shadow)
+    let color: Option<u64> = .None
+    let unknown: Option<u64> = .None
+    let unknowns: u64 = 0
+    let lengths: u64 = 0
+    for i in 0..values.len() {
+        let kind = match values[i] {
+            .Separator(_) => ShadowPart.Other
+            .Word(text) => word_in_shadow(text)
+            .Function { name, .. } => function_in_shadow(name)
+        }
+        if kind == .Color {
+            color = .Some(i)
+            break
+        }
+        if kind == .Length { lengths = lengths + 1 }
+        if kind == .Unknown {
+            unknown = .Some(i)
+            unknowns = unknowns + 1
+        }
+    }
+    if color.is_none() {
+        // Without two offsets, a variable may stand for several parts at once.
+        if lengths < 2 || unknowns > 1 { return shadow.clone() }
+        if unknowns == 0 { return "$shadow ${replaced_color("currentcolor", variable, alpha, mut dynamic)}" }
+        color = unknown
+    }
+    let .Some(place) = color else { return shadow.clone() }
+    let text = print_value(values.slice(place, place + 1))
+    "${print_value(values.slice(0, place))}${replaced_color(text, variable, alpha, mut dynamic)}${print_value(values.slice(place + 1, values.len()))}"
+}
+
+@derive(Copy, Eq) priv enum ShadowPart { Color, Length, Unknown, Other }
+
+priv fn word_in_shadow(text: str) -> ShadowPart {
+    if is_listed(std.text.ascii_lower_str(text), " inset inherit initial revert unset ") { return .Other }
+    let digits: u64 = if at(text, 0) == '-' { 1 } else { 0 }
+    if at(text, digits) == '.' { digits = digits + 1 }
+    if is_digit(at(text, digits)) { return .Length }
+    if text.starts_with("#") || is_named_color(text) { .Color } else { .Unknown }
+}
+
+priv fn function_in_shadow(name: str) -> ShadowPart {
+    let lower = std.text.ascii_lower_str(name)
+    if is_listed(lower, " color color-mix contrast-color device-cmyk hsl hsla hwb lab lch light-dark oklab oklch rgb rgba --alpha ") { return .Color }
+    if is_listed(lower, " calc clamp max min --spacing ") { .Length } else { .Unknown }
+}
+
+priv fn replaced_color(color: str, variable: str, alpha: Option<str>, mut dynamic: bool) -> str {
+    let .Some(amount) = alpha else { return "var($variable, $color)" }
+    if color.starts_with("current") { return "var($variable, ${with_alpha(color, amount)})" }
+    if color.starts_with("var(") || amount.starts_with("var(") { dynamic = true }
+    "var($variable, oklab(from $color l a b / ${as_percentage(amount)}))"
+}
+
+/// `mask-t-from-50%` and the other ends of mask gradients. Each takes a color or a position.
+fn Tables.fill_mask_stop(tables: Tables, mut tree: Tree, theme: Theme, root: str, argument: Argument, modifier: Option<Argument>) -> Option<Vec<u64>> {
+    let value = argument.text.clone()
+    let kind = if argument.arbitrary { type_of(argument, "length percentage color") } else { "color" }
+    if kind == "color" && color_value(theme, argument, modifier, "--background-color --color") is .Some(color) { return tables.fill(mut tree, theme, "$root color", color) }
+    if modifier.is_some() || (argument.arbitrary && kind == "color") { return .None }
+    if !argument.arbitrary {
+        kind = infer_type(value, "number percentage")
+        if kind.is_empty() { return .None }
+    }
+    if kind == "percentage" && !is_whole(value[0..value.len() - 1]) { return .None }
+    if kind == "number" && !argument.arbitrary {
+        if theme.lookup("", "--spacing").unwrap_or("").is_empty() || !is_quarter_step(value) { return .None }
+        value = "--spacing($value)"
+    }
+    tables.fill(mut tree, theme, "$root size", value)
+}
+
+/// `mask-[url(a.png)]`.
+priv fn mask(mut tree: Tree, argument: Argument) -> Option<Vec<u64>> {
+    if !argument.arbitrary { return .None }
+    one(mut tree, match type_of(argument, "image percentage position bg-size length url") {
+        "percentage" | "position" => "mask-position"
+        "bg-size" | "length" | "size" => "mask-size"
+        _ => "mask-image"
+    }, argument.text)
+}
+
+/// `@container` and `@container/name`.
+priv fn container_query(mut tree: Tree, argument: Option<Argument>, modifier: Option<Argument>) -> Option<Vec<u64>> {
+    let value = "inline-size"
+    if argument is .Some(a) {
+        if !a.arbitrary && a.text != "normal" && a.text != "size" { return .None }
+        value = a.text.clone()
+    }
+    let nodes = [tree.add_declaration("container-type", value, false)].to_vec()
+    if modifier is .Some(m) { nodes.push(tree.add_declaration("container-name", m.text, false)) }
+    .Some(nodes)
+}

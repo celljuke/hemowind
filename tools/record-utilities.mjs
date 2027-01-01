@@ -41,13 +41,14 @@ theme.add('--default-transition-timing-function', 'TIMING', ThemeOptions.INLINE)
 theme.add('--default-transition-duration', 'DURATION', ThemeOptions.INLINE)
 theme.add('--default-ring-width', 'RING_WIDTH', ThemeOptions.INLINE)
 theme.add('--default-ring-color', 'RING_COLOR', ThemeOptions.INLINE)
-theme.add('--scale-VALUE', 'VALUE', ThemeOptions.INLINE)
+for (let name of ['--scale-VALUE', '--inset-shadow-VALUE']) theme.add(name, 'VALUE', ThemeOptions.INLINE)
 let utilities: any = createUtilities(theme)
 registerLegacyUtilities({ theme, utilities } as any)
 let properties: Record<string, string> = {}
 
 function text(nodes: any[]): string {
   return nodes.map((node) => {
+    if (node.value === undefined && node.kind === 'declaration') return ''
     if (node.kind === 'declaration') return node.property + ':' + node.value + ';'
     if (node.kind === 'rule') return node.selector + '{' + text(node.nodes) + '}'
     if (node.kind === 'at-rule') return node.name + ' ' + node.params + '{' + text(node.nodes) + '}'
@@ -125,9 +126,19 @@ test('record', () => {
     ['transform ()', 'transform', null],
     ['transform *', 'transform', { kind: 'arbitrary', value: 'VALUE' }],
     ['font weight', 'font', { kind: 'arbitrary', value: 'VALUE', dataType: 'number' }],
+    ...['filter', 'backdrop-filter'].flatMap((root) => [
+      [root + ' ()', root, null], [root + ' *', root, { kind: 'arbitrary', value: 'VALUE' }], [root + ' none', root, { kind: 'named', value: 'none' }],
+    ]),
+    ['duration *', 'duration', { kind: 'arbitrary', value: 'VALUE' }],
+    ...['text-shadow', 'shadow', 'inset-shadow'].map((root) => [root + ' none', root, { kind: 'named', value: 'none' }]),
+    ...['text-shadow', 'shadow', 'inset-shadow', 'drop-shadow'].flatMap((root) => [
+      [root + ' inherit', root, { kind: 'named', value: 'inherit' }],
+      [root + ' color', root, { kind: 'arbitrary', value: 'VALUE', dataType: 'color' }],
+      [root + ' size', root, { kind: root === 'inset-shadow' ? 'named' : 'arbitrary', value: 'VALUE' }],
+    ]),
     ...utilities.keys('functional').filter((root: string) => !known.has(root)).flatMap((root: string) => ['color', 'length'].map((dataType) =>
       [root + (dataType === 'color' ? ' color' : ' size'), root, { kind: 'arbitrary', value: 'VALUE', dataType }])).filter(([, root]: any) =>
-      /^(border|from|via|to|stroke|decoration|outline|ring|inset-ring|ring-offset)(-|$)/.test(root)),
+      /^(border|from|via|to|stroke|decoration|outline|ring|inset-ring|ring-offset|mask-.*-from|mask-.*-to)(-|$)/.test(root)),
   ] as any[]) out.templates.push([key, text(utilities.get(root).find((u: any) => u.kind === 'functional').compileFn({ value, modifier: null }))])
   writeFileSync(${JSON.stringify(log)}, JSON.stringify(out))
 })

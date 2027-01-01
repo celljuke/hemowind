@@ -55,12 +55,16 @@ priv fn known_names(prefix: str) -> Registry {
         if pattern.negative { registry.functionals.insert("-${pattern.root}") }
     }
     for (root, _) in COLORS { registry.functionals.insert(root.clone()) }
-    for root in ["flex", "max-w-screen", "start", "-start", "end", "-end", "scale", "-scale", "rotate", "-rotate", "transform", "bg", "bg-linear", "-bg-linear", "bg-conic", "-bg-conic", "bg-radial", "text", "font"] { registry.functionals.insert(root.clone()) }
+    for root in ["flex", "max-w-screen", "start", "-start", "end", "-end", "scale", "-scale", "rotate", "-rotate", "transform", "bg", "bg-linear", "-bg-linear", "bg-conic", "-bg-conic", "bg-radial", "text", "font", "mask", "shadow", "inset-shadow", "text-shadow", "drop-shadow", "filter", "backdrop-filter", "duration", "@container"] { registry.functionals.insert(root.clone()) }
+    for (name, _) in TEMPLATES { if is_mask_stop(name) { registry.functionals.insert(name[0..name.len() - 5].clone()) } }
     for root in BORDERS { registry.functionals.insert(root.clone()) }
     for root in MIXED { registry.functionals.insert(root.clone()) }
     registry.variants.insert("hover", VariantInfo { kind: .Static, order: 1, compounds: STYLE_RULES })
     registry
 }
+
+/// Whether a template is for a utility such as `mask-t-from`.
+priv fn is_mask_stop(key: str) -> bool { key.starts_with("mask-") && (key.ends_with("-from size") || key.ends_with("-to size")) }
 
 /// A rule for a class, with what decides its place.
 priv struct Made {
@@ -279,22 +283,32 @@ fn Tables.special(tables: Tables, mut tree: Tree, theme: Theme, root: str, argum
         let .Some(a) = argument else { return .None }
         return if root == "bg" { background(mut tree, theme, a, modifier) } else { text_utility(mut tree, theme, a, modifier) }
     }
+    if root == "@container" { return container_query(mut tree, argument, modifier) }
+    if root == "shadow" || root.ends_with("-shadow") { return tables.fill_shadow(mut tree, theme, root, argument, modifier) }
+    if is_mask_stop("$root size") {
+        let .Some(a) = argument else { return .None }
+        return tables.fill_mask_stop(mut tree, theme, root, a, modifier)
+    }
     if modifier.is_some() { return .None }
-    let .Some(a) = argument else { return if root == "transform" { tables.fill(mut tree, theme, "transform ()", "") } else { .None } }
+    // Only some of these have a template for no value.
+    let .Some(a) = argument else { return tables.fill(mut tree, theme, "$root ()", "") }
+    if root == "mask" { return mask(mut tree, a) }
+    if root == "filter" || root == "backdrop-filter" { return tables.fill(mut tree, theme, if a.arbitrary { "$root *" } else { "$root ${a.text}" }, a.text) }
     if root == "transform" { return if a.arbitrary { tables.fill(mut tree, theme, "transform *", a.text) } else { .None } }
 
     if root == "font" { return tables.font(mut tree, theme, a) }
     let value = a.text.clone()
     if !a.arbitrary {
-        let found = theme.lookup(value, "--$root").unwrap_or("")
+        let found = theme.lookup(value, if root == "duration" { "--transition-duration" } else { "--$root" }).unwrap_or("")
         if found.is_empty() {
             if !is_whole(value) { return .None }
-            found = if root == "scale" { "$value%" } else { "${value}deg" }
+            found = if root == "scale" { "$value%" } else if root == "duration" { "${value}ms" } else { "${value}deg" }
         }
         value = move found
     } else if root == "rotate" && ((a.data_type is .Some(kind) && kind == "vector") || (a.data_type.is_none() && is_vector(value))) {
         return .Some([tree.add_declaration("rotate", "$value var(--tw-rotate)", false)].to_vec())
     }
+    if root == "duration" { return tables.fill(mut tree, theme, "duration *", value) }
     if negative { value = "calc($value * -1)" }
     if root == "rotate" { return .Some([tree.add_declaration("rotate", value, false)].to_vec()) }
     tables.fill(mut tree, theme, if a.arbitrary { "scale []" } else { "scale *" }, value)
