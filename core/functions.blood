@@ -129,14 +129,17 @@ priv fn alpha_function(argument: str, count: u64) -> str fails { Invalid } {
 
 /// Mixes `color` with transparent. `alpha` is a number, a percentage or any other CSS value.
 priv fn with_alpha(color: str, alpha: str) -> str {
-    let amount = alpha.clone()
-    let number: Option<f64> = try std.num.parse_f64(alpha)
-    if number is .Some(n) {
-        let percent = "${n * 100.0}"
-        amount = "${if percent.ends_with(".0") { percent[0..percent.len() - 2].clone() } else { percent.clone() }}%"
-    }
+    let amount = as_percentage(alpha)
     if amount == "100%" { return color.clone() }
     "color-mix(in oklab, $color $amount, transparent)"
+}
+
+/// Writes a number such as 0.5 as a percentage. Keeps any other text.
+priv fn as_percentage(alpha: str) -> str {
+    let number: Option<f64> = try std.num.parse_f64(alpha)
+    let .Some(n) = number else { return alpha.clone() }
+    let percent = "${n * 100.0}"
+    "${if percent.ends_with(".0") { percent[0..percent.len() - 2].clone() } else { percent.clone() }}%"
 }
 
 /// The number in a plain number or a dimension such as `1.5rem`.

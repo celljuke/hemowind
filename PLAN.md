@@ -38,7 +38,7 @@ Each milestone ends with a score: how many test cases match the official compile
 - [x] **1. Comparison suite.** 2,003 cases recorded from Tailwind's MIT-licensed tests. `npm run score` prints the score. Starting point: 8 of the 1,514 cases that expect CSS.
 - [x] **2. CSS reader and theme.** Parses CSS, resolves imports, and supports `@theme`. The default theme and the reset styles print identically. Score: 66 of 1,521.
 - [x] **3. Class parser and sorting.** All 8,972 class names from the official tests are split or refused the same way. Score: 76 of 1,521.
-- [ ] **4. Utilities.** Layout and spacing first, then colors and type, then borders, effects, transforms and animation. Done when all utility cases match. Shadows, masks, filters, durations and containers are left. Score: 470 of 1,521, with 319 of the 399 utility cases.
+- [x] **4. Utilities.** All built-in utilities match, from layout and spacing to masks and shadows. Of the 399 utility cases, 346 match, and the others need `@utility` or `@apply` from milestone 6. Score: 499 of 1,521.
 - [ ] **5. Variants.** States, breakpoints, container queries, dark mode, `group`, `peer`, `has` and `not`. Done when all variant cases match.
 - [ ] **6. Custom CSS.** `@apply`, `@utility`, `@custom-variant` and the theme functions. Done when those cases match.
 - [ ] **7. File scanner and watch mode.** Respect `.gitignore` and `@source`. Done when three real open-source projects give the same CSS as the official compiler.

@@ -1,0 +1,34 @@
+namespace hemowind
+
+priv fn shadow(value: str, alpha: str) -> str {
+    shadow_color(value, "--c", if alpha.is_empty() { .None } else { .Some(alpha.clone()) }, mut false)
+}
+
+test "finds the color in a shadow" {
+    assert shadow("0 1px 2px #0003", "") == "0 1px 2px var(--c, #0003)"
+    assert shadow("inset 0 1px rgb(1, 2, 3)", "") == "inset 0 1px var(--c, rgb(1, 2, 3))"
+    assert shadow("0 1px var(--x)", "") == "0 1px var(--c, var(--x))"
+    assert shadow("0 1px", "") == "0 1px var(--c, currentcolor)"
+    // Any of these could hold the color.
+    assert shadow("0 1px var(--x) var(--y)", "") == "0 1px var(--x) var(--y)"
+    assert shadow("var(--x)", "") == "var(--x)"
+}
+
+test "changes the opacity of a shadow" {
+    assert shadow("0 1px red", "0.5") == "0 1px var(--c, oklab(from red l a b / 50%))"
+    assert shadow("0 1px", "50%") == "0 1px var(--c, color-mix(in oklab, currentcolor 50%, transparent))"
+    assert css("text-shadow-[0_1px_red]/25")?.contains("--tw-text-shadow-alpha: 25%; text-shadow: 0 1px var(--tw-text-shadow-color, oklab(from red l a b / 25%));")
+}
+
+test "tells the color and the position of a mask apart" {
+    assert css("mask-t-from-2")?.contains("--tw-mask-top-from-position: calc(4px * 2);")
+    assert css("mask-t-from-25%")?.contains("--tw-mask-top-from-position: 25%;")
+    assert css("mask-t-from-[red]")?.contains("--tw-mask-top-from-color: red;")
+    for name in ["mask-t-from", "mask-t-from-2.3", "mask-t-from-2.5%", "mask-t-from-2/50"] { assert css(name)? == "" }
+}
+
+test "makes containers" {
+    assert css("@container")? == "container-type: inline-size;"
+    assert css("@container-normal/side")? == "container-type: normal; container-name: side;"
+    assert css("@container-x")? == ""
+}
